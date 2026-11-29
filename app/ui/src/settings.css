@@ -1,38 +1,187 @@
-:root {
-  color-scheme: light dark;
-  font: 13px -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
-  color: CanvasText;
-  background: Canvas;
-  --border: color-mix(in srgb, CanvasText 18%, transparent);
-  --secondary: color-mix(in srgb, CanvasText 68%, Canvas);
+@import "./glass.css";
+
+:root { font-size: 13px; line-height: 1.45; }
+body {
+  display: grid;
+  grid-template-columns: 204px minmax(0, 1fr);
+  height: 100vh;
+  overflow: hidden;
+  background: var(--tint);
 }
-* { box-sizing: border-box; }
-body { display: grid; grid-template-columns: 165px minmax(0, 1fr); height: 100vh; margin: 0; overflow: hidden; }
-nav { padding: 14px 10px; background: color-mix(in srgb, CanvasText 5%, Canvas); border-right: 1px solid var(--border); }
-nav button { display: block; width: 100%; text-align: left; border-color: transparent; background: transparent; }
-nav button[aria-current] { background: color-mix(in srgb, Highlight 19%, Canvas); font-weight: 600; }
-main { overflow: auto; padding: 16px 24px 24px; }
-h1 { font-size: 20px; font-weight: 650; margin: 3px 0 16px; }
-h2 { font-size: 14px; margin: 12px 0 4px; }
-.field { display: grid; grid-template-columns: minmax(120px, 175px) minmax(0, 1fr); align-items: center; gap: 10px; margin: 10px 0; }
-.checkbox { display: flex; align-items: center; gap: 6px; margin: 8px 0; width: fit-content; }
-.row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
-button, input, select { font: inherit; }
-button, select, input:not([type=checkbox]):not([type=range]) { border: 1px solid var(--border); border-radius: 5px; min-height: 26px; padding: 3px 8px; color: inherit; }
-button { background: ButtonFace; }
-button:hover:enabled { filter: brightness(.94); }
-button:disabled { opacity: .6; }
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  background: var(--grain);
+  opacity: .05;
+  pointer-events: none;
+}
+
+/* The sidebar stays the most transparent surface; the page beside it is denser for reading. */
+aside {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 0 10px 12px;
+  border-right: 1px solid var(--line);
+  background: linear-gradient(180deg, rgba(255, 255, 255, .06), rgba(255, 255, 255, 0) 140px);
+}
+.titlebar { flex: none; height: 54px; }
+nav { display: grid; gap: 2px; overflow: auto; }
+nav button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 34px;
+  padding: 5px 8px;
+  border-radius: 9px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--ink-2);
+  font-weight: 500;
+  text-align: left;
+}
+nav button:hover:enabled { background: rgba(255, 255, 255, .045); }
+nav button[aria-current] {
+  background: linear-gradient(180deg, rgba(255, 255, 255, .135), rgba(255, 255, 255, .085));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .13), inset 0 0 0 .5px rgba(255, 255, 255, .08);
+  color: var(--ink);
+}
+nav button:disabled { opacity: 1; }
+nav .icon { width: 24px; height: 24px; }
+
+main { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: rgba(17, 17, 18, .5); }
+main > header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: 54px;
+  padding: 0 28px;
+  border-bottom: 1px solid var(--line);
+}
+.page { flex: 1; min-height: 0; overflow: auto; padding: 16px 28px 28px; }
+h1 { flex: 1; margin: 0; font-size: 15px; font-weight: 600; letter-spacing: -.01em; cursor: default; }
+h2 { margin: 14px 0 4px; font-size: 13.5px; font-weight: 600; letter-spacing: -.005em; }
+
+.field { display: grid; grid-template-columns: minmax(120px, 178px) minmax(0, 1fr); align-items: center; gap: 12px; margin: 11px 0; }
+.field > span:first-child { color: var(--ink-2); }
+.checkbox { display: flex; align-items: center; gap: 9px; margin: 10px 0; width: fit-content; }
+.row { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
+.hint { margin: 5px 0 12px; color: var(--ink-3); overflow-wrap: anywhere; }
+.checkbox + .hint { margin: -5px 0 14px 41px; }
+
+button, input, select { font: inherit; color: inherit; }
+button {
+  min-height: 27px;
+  padding: 3px 12px;
+  border: 0;
+  border-radius: 7px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, .125), rgba(255, 255, 255, .075));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .15), inset 0 0 0 .5px rgba(255, 255, 255, .09), 0 1px 1.5px rgba(0, 0, 0, .3);
+  cursor: default;
+  transition: background-color .12s;
+}
+button:hover:enabled { background-color: rgba(255, 255, 255, .07); }
+button:active:enabled { background-color: rgba(255, 255, 255, .13); }
+button:disabled { opacity: .5; }
+select, input:not([type=checkbox], [type=range]) {
+  min-height: 28px;
+  padding: 3px 9px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--well);
+  box-shadow: inset 0 0 0 1px var(--line), inset 0 1px 2px rgba(0, 0, 0, .3);
+}
+select:focus-visible, input:not([type=checkbox], [type=range]):focus-visible {
+  outline: 0;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .5), 0 0 0 3px rgba(255, 255, 255, .13);
+}
+input::placeholder { color: var(--ink-3); }
+select {
+  -webkit-appearance: none;
+  appearance: none;
+  padding-right: 28px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='14' fill='none' stroke='%23f3f2ef' stroke-opacity='.62' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m2 5 3-3 3 3M2 9l3 3 3-3'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 9px center;
+}
 input[type=number] { width: 90px; }
-input[type=range] { flex: 1; min-width: 80px; }
-.hint { margin: 5px 0 10px; color: var(--secondary); overflow-wrap: anywhere; }
-.source-card { padding: 8px 0 12px; border-bottom: 1px solid var(--border); }
-.disabled-source > h2, .disabled-source > .source-status { color: var(--secondary); }
+input[type=range] { flex: 1; min-width: 80px; accent-color: #dddcd8; }
+
+/* Checkboxes are switches. On is light glass with a dark knob, so no hue is needed. */
+input[type=checkbox] {
+  -webkit-appearance: none;
+  appearance: none;
+  position: relative;
+  flex: none;
+  width: 32px;
+  height: 19px;
+  margin: 0;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, .13);
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .12), inset 0 1px 2px rgba(0, 0, 0, .35);
+  transition: background-color .16s;
+}
+input[type=checkbox]::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: #cfcecb;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .45);
+  transition: transform .16s, background-color .16s;
+}
+input[type=checkbox]:checked { background: rgba(243, 242, 239, .92); }
+input[type=checkbox]:checked::after { transform: translateX(13px); background: #29292b; }
+input[type=checkbox]:disabled { opacity: .45; }
+
+.source-card {
+  margin: 10px 0;
+  padding: 13px 16px 14px;
+  border-radius: 12px;
+  background: var(--raise);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .09), inset 0 0 0 .5px rgba(255, 255, 255, .08);
+}
+.source-card > h2:first-child { margin-top: 0; }
+.disabled-source > h2, .disabled-source > .source-status { color: var(--ink-3); }
 details { margin: 8px 0; }
-summary { cursor: pointer; }
+summary { cursor: default; color: var(--ink-2); }
+summary:hover { color: var(--ink); }
 .folder { padding-left: 14px; }
-pre { padding: 12px; border: 1px solid var(--border); white-space: pre-wrap; overflow-wrap: anywhere; }
-dialog { border: 1px solid var(--border); border-radius: 10px; padding: 15px; }
+pre {
+  padding: 12px 14px;
+  border-radius: 9px;
+  background: var(--well);
+  box-shadow: inset 0 0 0 1px var(--line);
+  font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+ul { padding-left: 18px; color: var(--ink-2); }
+dialog {
+  max-width: 380px;
+  padding: 18px;
+  border: 0;
+  border-radius: 14px;
+  background: rgba(44, 44, 46, .82);
+  -webkit-backdrop-filter: blur(30px);
+  backdrop-filter: blur(30px);
+  box-shadow: inset 0 0 0 1px var(--line), inset 0 1px 0 var(--edge), 0 18px 50px rgba(0, 0, 0, .5);
+  color: var(--ink);
+}
+dialog::backdrop { background: rgba(0, 0, 0, .38); }
+dialog p { margin: 0 0 16px; }
 dialog .row { justify-content: end; }
-#notice { white-space: pre-wrap; }
-.error { color: #ab2020; }
-@media (prefers-color-scheme: dark) { .error { color: #ff9393; } }
+#notice {
+  margin: 0 0 14px;
+  padding: 8px 12px;
+  border-radius: 9px;
+  background: var(--raise);
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .08);
+  white-space: pre-wrap;
+}
+.error { color: var(--error); }

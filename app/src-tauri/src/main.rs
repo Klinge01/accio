@@ -1,6 +1,7 @@
 mod commands;
 mod diagnostics;
 mod drop_target;
+mod icons;
 mod launcher;
 mod panel;
 mod settings;
@@ -94,6 +95,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .register_asynchronous_uri_scheme_protocol("icon", icons::serve)
         .invoke_handler(tauri::generate_handler![
             commands::ask,
             voice::voice_start,

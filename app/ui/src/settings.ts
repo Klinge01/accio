@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import "./settings.css";
+import { sectionGlyph, tile } from "./icons";
 
 const providers = {
   groq: "Groq API",
@@ -617,10 +618,14 @@ function renderData() {
     button("Reveal logs", () => invoke("reveal_logs")));
 }
 
-for (const section of sections) nav.append(button(section, async () => {
-  await load();
-  render(section);
-}));
+for (const section of sections) {
+  const control = button(section, async () => {
+    await load();
+    render(section);
+  });
+  control.prepend(tile(sectionGlyph(section), 14));
+  nav.append(control);
+}
 
 let refreshTimer: ReturnType<typeof setTimeout>;
 void listen("sources://changed", () => {

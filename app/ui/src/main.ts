@@ -4,6 +4,9 @@ import { Chat, debounce, shouldShowCitations } from "./chat";
 import { calculate, commandEntries, route, type Entry, type PathEntry } from "./launcher";
 import { mountVoice } from "./voice";
 import "../styles.css";
+import { decorateResult, hydrateGlyphs } from "./icons";
+
+hydrateGlyphs();
 
 interface Citation {
   n: number;
@@ -165,6 +168,7 @@ function renderResults(next: Entry[], status = "") {
     const labels = { app: "Application", file: "File", repo: "Repository", command: "Command", calculator: "Copy result" };
     row.append(element("span", "", entry.title), element("small", "", labels[entry.kind]));
     if ("path" in entry) row.append(element("span", "path", entry.path));
+    decorateResult(row, entry);
     row.addEventListener("mousedown", (event) => event.preventDefault());
     row.addEventListener("click", () => void activate(entry).catch(launcherError));
     return row;

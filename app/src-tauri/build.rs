@@ -7,42 +7,47 @@ fn main() {
             Ok("x86_64") => "x86_64",
             _ => panic!("Unsupported macOS architecture"),
         };
-        let object = output.join("voice.o");
         let optimization = format!(
             "-O{}",
             std::env::var("OPT_LEVEL").unwrap_or_else(|_| "0".into())
         );
-        let compiled = Command::new("xcrun")
-            .args([
-                "--sdk",
-                "macosx",
-                "clang",
-                "-arch",
-                architecture,
-                "-mmacosx-version-min=13.0",
-                "-fobjc-arc",
-                "-Wall",
-                "-Wextra",
-                &optimization,
-                "-c",
-                "native/voice.m",
-                "-o",
-            ])
-            .arg(&object)
-            .status()
-            .expect("launch Apple clang");
-        assert!(compiled.success(), "compile the macOS voice bridge");
+        let mut objects = Vec::new();
+        for bridge in ["voice", "icon"] {
+            let source = format!("native/{bridge}.m");
+            let object = output.join(format!("{bridge}.o"));
+            let compiled = Command::new("xcrun")
+                .args([
+                    "--sdk",
+                    "macosx",
+                    "clang",
+                    "-arch",
+                    architecture,
+                    "-mmacosx-version-min=13.0",
+                    "-fobjc-arc",
+                    "-Wall",
+                    "-Wextra",
+                    &optimization,
+                    "-c",
+                    &source,
+                    "-o",
+                ])
+                .arg(&object)
+                .status()
+                .expect("launch Apple clang");
+            assert!(compiled.success(), "compile the macOS {bridge} bridge");
+            println!("cargo:rerun-if-changed={source}");
+            objects.push(object);
+        }
         let archived = Command::new("xcrun")
             .args(["ar", "crs"])
-            .arg(output.join("libaccio_voice.a"))
-            .arg(&object)
+            .arg(output.join("libaccio_native.a"))
+            .args(&objects)
             .status()
             .expect("launch Apple ar");
-        assert!(archived.success(), "archive the macOS voice bridge");
-        println!("cargo:rerun-if-changed=native/voice.m");
+        assert!(archived.success(), "archive the macOS bridges");
         println!("cargo:rustc-link-search=native={}", output.display());
-        println!("cargo:rustc-link-lib=static=accio_voice");
-        for framework in ["AVFoundation", "Speech", "Foundation", "NaturalLanguage"] {
+        println!("cargo:rustc-link-lib=static=accio_native");
+        for framework in ["AppKit", "AVFoundation", "Speech", "Foundation", "NaturalLanguage"] {
             println!("cargo:rustc-link-lib=framework={framework}");
         }
     }
