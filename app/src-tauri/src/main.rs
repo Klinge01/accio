@@ -1,9 +1,11 @@
+mod app_shortcuts;
 mod commands;
 mod diagnostics;
 mod drop_target;
 mod icons;
 mod launcher;
 mod panel;
+mod processes;
 mod settings;
 mod state;
 mod tray;
@@ -113,6 +115,10 @@ fn main() {
             launcher::launcher_search,
             launcher::launcher_open,
             launcher::copy_calculation,
+            app_shortcuts::choose_shortcut_app,
+            app_shortcuts::set_app_shortcut,
+            processes::search_processes,
+            processes::kill_process,
             settings::panel_options,
             settings::settings_snapshot,
             settings::change_preference,
@@ -200,6 +206,7 @@ fn main() {
                     format!("Registering the panel shortcut: {error}"),
                 );
             }
+            app_shortcuts::restore(app.handle());
             let handle = app.handle().clone();
             warm_models(handle.clone());
             tauri::async_runtime::spawn(async move {

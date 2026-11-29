@@ -27,6 +27,7 @@ interface Preferences {
   navigation: boolean;
   file_search: boolean;
   shortcut: string;
+  app_shortcuts: { path: string; key: string }[];
   panel_width: number;
   panel_height: number;
   reset_minutes: number;
@@ -560,6 +561,53 @@ function renderVoice() {
   hint(`Hold ${prefs.shortcut} to dictate, or use Conversation mode in the chat panel.`));
 }
 
+function renderAppShortcuts() {
+  const editor = node("div");
+  let path: string | undefined;
+  const application = node("span", "Choose an app to assign a shortcut.");
+  const key = node("input");
+  key.placeholder = "F1 or Alt+Shift+Z";
+  key.onkeydown = (event) => {
+    if (!/^F(?:[1-9]|1[0-9]|20)$/.test(event.key)) return;
+    event.preventDefault();
+    key.value = [event.ctrlKey && "Control", event.altKey && "Alt", event.shiftKey && "Shift",
+      event.metaKey && "Super", event.key].filter(Boolean).join("+");
+  };
+  const save = button("Save shortcut", async () => {
+    if (!path || !key.value.trim()) throw new Error("Choose an app and enter a shortcut.");
+    await invoke("set_app_shortcut", { path, key: key.value.trim() });
+    await load();
+    render();
+  });
+  const choose = button("Choose application…", async () => {
+    const chosen = await invoke<string | null>("choose_shortcut_app");
+    if (!chosen) return;
+    path = chosen;
+    application.textContent = chosen.split("/").pop()?.replace(/\.app$/i, "") ?? chosen;
+    key.value = snapshot.preferences.app_shortcuts.find((binding) => binding.path === path)?.key ?? "";
+    key.focus();
+  });
+  const rows = snapshot.preferences.app_shortcuts.map((binding) => {
+    const title = binding.path.split("/").pop()?.replace(/\.app$/i, "") ?? binding.path;
+    return row(node("span", title), node("kbd", binding.key),
+      button("Edit", () => {
+        path = binding.path;
+        application.textContent = title;
+        key.value = binding.key;
+        key.focus();
+      }),
+      button("Remove", async () => {
+        await invoke("set_app_shortcut", { path: binding.path, key: null });
+        await load();
+        render();
+      }));
+  });
+  editor.append(node("h2", "App hotkeys"),
+    hint("Use F1–F20 directly or add modifiers. If macOS uses the top row for media controls, hold Fn or enable standard function keys."),
+    ...rows, row(choose, application), row(field("App shortcut", key), save));
+  return editor;
+}
+
 function renderPanel() {
   const prefs = snapshot.preferences;
   const shortcut = node("input");
@@ -587,7 +635,7 @@ function renderPanel() {
   }
   content.append(field("Global shortcut", shortcut), hint("For example, Alt+Space or Control+Shift+A."),
     field("Width (points)", width), field("Height (points)", height), field("Reset after hidden (minutes)", reset),
-    hint("Set reset time to 0 to keep the conversation until you clear it."), login);
+    hint("Set reset time to 0 to keep the conversation until you clear it."), login, renderAppShortcuts());
 }
 
 function renderPrivacy() {

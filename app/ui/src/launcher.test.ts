@@ -26,6 +26,9 @@ beforeEach(() => {
       voice_read_answers: false, voice_locale: "en-US", shortcut: "Alt+Space",
       ...ipc.state,
     };
+    if (command === "search_processes" && args?.query === "49") return [
+      { name: "sample", identity: { pid: 49, started_s: 10, started_us: 45 } },
+    ];
     if (command === "launcher_search" && args?.query === "good") return [
       { kind: "app", title: "Goodfood", path: "/Applications/Goodfood.app" },
       { kind: "app", title: "Goodnotes", path: "/Applications/Goodnotes.app" },
@@ -105,4 +108,49 @@ it("parses launcher prefixes and calculates without evaluating arbitrary text", 
   expect(calculate("1 / 0")).toBeUndefined();
   expect(calculate("1 2 + 3")).toBeUndefined();
   expect(calculate("alert(1+2)")).toBeUndefined();
+});
+
+
+it("copies command-bar calculations without starting launcher search", async () => {
+  await import("./main");
+  await vi.waitFor(() => expect(ipc.invoke).toHaveBeenCalledWith("launcher_search", { kind: "app", query: "" }));
+  ipc.invoke.mockClear();
+  type("15% of 60");
+  submit();
+  await vi.waitFor(() => expect(ipc.invoke).toHaveBeenCalledWith("copy_calculation", { value: "9" }));
+  expect(ipc.invoke.mock.calls.map(([command]) => command)).not.toContain("launcher_search");
+  expect(calculate("= 1e3 ÷ 2")).toBe("500");
+  expect(calculate("6 × (2 − 1)")).toBe("6");
+});
+
+it("finds a process by PID and requires a separate confirmation", async () => {
+  await import("./main");
+  type("Kill Process");
+  submit();
+  await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>("#question")?.placeholder).toContain("PID"));
+  type("49");
+  await vi.waitFor(() => expect(document.querySelector("#launcher-results")?.textContent).toContain("PID 49"));
+  submit();
+  await vi.waitFor(() => expect(document.querySelector("#launcher-status")?.textContent).toContain("Force quit sample"));
+  expect(ipc.invoke.mock.calls.map(([command]) => command)).not.toContain("kill_process");
+  const input = document.querySelector<HTMLInputElement>("#question")!;
+  const heldReturn = new KeyboardEvent("keydown", { key: "Enter", repeat: true, cancelable: true });
+  expect(input.dispatchEvent(heldReturn)).toBe(false);
+  submit();
+  await vi.waitFor(() => expect(ipc.invoke).toHaveBeenCalledWith("kill_process", {
+    identity: { pid: 49, started_s: 10, started_us: 45 },
+  }));
+});
+
+
+it("does not treat queued submissions as confirmation before process results appear", async () => {
+  await import("./main");
+  type("Kill Process");
+  submit();
+  await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>("#question")?.placeholder).toContain("PID"));
+  type("49");
+  submit();
+  submit();
+  await vi.waitFor(() => expect(document.querySelector("#launcher-status")?.textContent).toContain("Force quit sample"));
+  expect(ipc.invoke.mock.calls.map(([command]) => command)).not.toContain("kill_process");
 });

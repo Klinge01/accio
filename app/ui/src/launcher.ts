@@ -5,9 +5,13 @@ export interface PathEntry {
   path: string;
   preferred?: boolean;
 }
-export type Entry = PathEntry | { kind: "command"; title: string; action: "notes" | "code" | "settings" }
+export interface ProcessIdentity { pid: number; started_s: number; started_us: number }
+export interface ProcessMatch { name: string; identity: ProcessIdentity }
+
+export type Entry = PathEntry | { kind: "command"; title: string; action: "notes" | "code" | "settings" | "kill_process" }
   | { kind: "repo"; title: string; id: number }
-  | { kind: "calculator"; title: string };
+  | { kind: "calculator"; title: string }
+  | { kind: "process"; title: string; identity: ProcessIdentity };
 
 export function route(input: string) {
   const text = input.trim();
@@ -23,6 +27,7 @@ const commands: Entry[] = [
   { kind: "command", title: "Accio Notes", action: "notes" },
   { kind: "command", title: "Accio Code", action: "code" },
   { kind: "command", title: "Accio Settings", action: "settings" },
+  { kind: "command", title: "Kill Process", action: "kill_process" },
 ];
 
 export function commandEntries(query: string): Entry[] {
@@ -32,8 +37,14 @@ export function commandEntries(query: string): Entry[] {
 
 /** Evaluate arithmetic only. No code evaluation or implicit token concatenation. */
 export function calculate(input: string): string | undefined {
-  if (input.length > 160 || !/[+*/%^-]/.test(input)) return;
-  const tokens = input.match(/\d+(?:\.\d*)?|\.\d+|[()+*/%^-]|[^\s]/g) ?? [];
+  if (input.length > 160) return;
+  const text = input.trim().replaceAll("×", "*").replaceAll("÷", "/").replaceAll("−", "-");
+  const explicit = text.startsWith("=");
+  let expressionText = explicit ? text.slice(1) : text;
+  if (!explicit && !/[+*/%^-]/.test(expressionText)) return;
+  const percent = /^(.+?)%\s+of\s+(.+)$/i.exec(expressionText);
+  if (percent) expressionText = `(${percent[1]}) / 100 * (${percent[2]})`;
+  const tokens = expressionText.match(/(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?|[()+*/%^-]|[^\s]/gi) ?? [];
   let cursor = 0;
 
   function take(token: string) {
