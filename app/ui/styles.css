@@ -129,6 +129,14 @@ button {
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, .13), inset 0 0 0 .5px rgba(255, 255, 255, .08);
 }
 .launcher-result[aria-selected="true"] small { color: var(--ink-2); }
+.launcher-result[data-kind="process"] small { font-variant-numeric: tabular-nums; }
+/* A process waiting for its force-quit confirmation is the one place a row takes a hue. */
+.launcher-result[data-confirm] {
+  background: linear-gradient(180deg, rgba(255, 157, 146, .2), rgba(255, 157, 146, .12));
+  box-shadow: inset 0 1px 0 rgba(255, 190, 182, .22), inset 0 0 0 .5px rgba(255, 157, 146, .42);
+}
+.launcher-result[data-confirm] small, .launcher-result[data-confirm] .tile { color: var(--error); }
+#launcher:has([data-confirm]) #launcher-status { color: var(--error); }
 
 .launcher-result .icon { grid-column: 1; grid-row: 1 / span 2; overflow: visible; }
 #launcher-status { margin: 10px 13px; font-size: 12.5px; color: var(--ink-2); }

@@ -154,3 +154,21 @@ it("does not treat queued submissions as confirmation before process results app
   await vi.waitFor(() => expect(document.querySelector("#launcher-status")?.textContent).toContain("Force quit sample"));
   expect(ipc.invoke.mock.calls.map(([command]) => command)).not.toContain("kill_process");
 });
+
+it("marks the process awaiting confirmation and clears the mark on Escape", async () => {
+  await import("./main");
+  type("Kill Process");
+  submit();
+  await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>("#question")?.placeholder).toContain("PID"));
+  type("49");
+  await vi.waitFor(() => expect(document.querySelector("#launcher-results")?.textContent).toContain("PID 49"));
+  const row = document.querySelector<HTMLElement>(".launcher-result")!;
+  expect(row.dataset.kind).toBe("process");
+  expect(row.querySelector(".icon.tile svg")).not.toBeNull();
+  expect(row.hasAttribute("data-confirm")).toBe(false);
+  submit();
+  await vi.waitFor(() => expect(row.hasAttribute("data-confirm")).toBe(true));
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+  expect(row.hasAttribute("data-confirm")).toBe(false);
+  expect(ipc.invoke.mock.calls.map(([command]) => command)).not.toContain("kill_process");
+});

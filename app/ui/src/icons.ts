@@ -103,7 +103,8 @@ export function iconUrl(path: string) {
 /** Loaded icons stay attached to their element, so retyping a query never flashes blank rows. */
 const images = new Map<string, HTMLImageElement>();
 
-function finderIcon(path: string, fallback: Glyph) {
+/** The Finder icon of an app or file, or a drawn tile if it cannot load. */
+export function pathIcon(path: string, fallback: Glyph) {
   const frame = document.createElement("span");
   frame.className = "icon";
   let image = images.get(path);
@@ -136,5 +137,5 @@ function finderIcon(path: string, fallback: Glyph) {
 export function decorateResult(row: HTMLElement, entry: IconEntry) {
   row.dataset.kind = entry.kind;
   if (entry.path) row.title = entry.path;
-  row.prepend(entry.path ? finderIcon(entry.path, entryGlyph(entry)) : tile(entryGlyph(entry)));
+  row.prepend(entry.path ? pathIcon(entry.path, entryGlyph(entry)) : tile(entryGlyph(entry)));
 }

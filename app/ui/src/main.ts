@@ -193,6 +193,7 @@ function selectResult(index: number, scroll = true) {
   }
   for (const [i, row] of Array.from(results.children).entries()) {
     row.setAttribute("aria-selected", String(i === selected));
+    row.toggleAttribute("data-confirm", !!confirmProcess && entries[i] === confirmProcess);
   }
   const active = results.children[selected];
   input.setAttribute("aria-activedescendant", active.id);
@@ -660,6 +661,7 @@ document.addEventListener("keydown", (event) => {
     if (confirmProcess) {
       confirmProcess = undefined;
       launcherStatus.textContent = "";
+      selectResult(selected, false);
       return;
     }
     if (mode !== "launcher") { returnToLauncher(); return; }

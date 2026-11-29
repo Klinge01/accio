@@ -62,7 +62,8 @@ main > header {
 }
 .page { flex: 1; min-height: 0; overflow: auto; padding: 16px 28px 28px; }
 h1 { flex: 1; margin: 0; font-size: 15px; font-weight: 600; letter-spacing: -.01em; cursor: default; }
-h2 { margin: 14px 0 4px; font-size: 13.5px; font-weight: 600; letter-spacing: -.005em; }
+h2 { margin: 24px 0 4px; font-size: 13.5px; font-weight: 600; letter-spacing: -.005em; }
+#content > h2:first-child { margin-top: 0; }
 
 .field { display: grid; grid-template-columns: minmax(120px, 178px) minmax(0, 1fr); align-items: center; gap: 12px; margin: 11px 0; }
 .field > span:first-child { color: var(--ink-2); }
@@ -147,6 +148,22 @@ input[type=checkbox]:disabled { opacity: .45; }
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, .09), inset 0 0 0 .5px rgba(255, 255, 255, .08);
 }
 .source-card > h2:first-child { margin-top: 0; }
+
+/* App hotkeys: one glass row per binding, led by the app's own icon. */
+.hotkey {
+  flex-wrap: nowrap;
+  gap: 10px;
+  margin: 6px 0;
+  padding: 7px 8px 7px 10px;
+  border-radius: 10px;
+  background: var(--raise);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .09), inset 0 0 0 .5px rgba(255, 255, 255, .08);
+}
+.hotkey .icon { width: 24px; height: 24px; }
+.hotkey > span:not(.icon) { flex: 1; min-width: 0; overflow: hidden; color: var(--ink); font-weight: 500; white-space: nowrap; text-overflow: ellipsis; }
+.hotkey + .row:not(.hotkey), h2 + .hint + .row:not(.hotkey) { margin-top: 12px; }
+.row > .field { flex: 1; margin: 0; }
+.row > span { color: var(--ink-2); }
 .disabled-source > h2, .disabled-source > .source-status { color: var(--ink-3); }
 details { margin: 8px 0; }
 summary { cursor: default; color: var(--ink-2); }

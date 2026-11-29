@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import "./settings.css";
-import { sectionGlyph, tile } from "./icons";
+import { pathIcon, sectionGlyph, tile } from "./icons";
 
 const providers = {
   groq: "Groq API",
@@ -589,7 +589,7 @@ function renderAppShortcuts() {
   });
   const rows = snapshot.preferences.app_shortcuts.map((binding) => {
     const title = binding.path.split("/").pop()?.replace(/\.app$/i, "") ?? binding.path;
-    return row(node("span", title), node("kbd", binding.key),
+    const item = row(pathIcon(binding.path, "app"), node("span", title), node("kbd", binding.key),
       button("Edit", () => {
         path = binding.path;
         application.textContent = title;
@@ -601,6 +601,8 @@ function renderAppShortcuts() {
         await load();
         render();
       }));
+    item.classList.add("hotkey");
+    return item;
   });
   editor.append(node("h2", "App hotkeys"),
     hint("Use F1–F20 directly or add modifiers. If macOS uses the top row for media controls, hold Fn or enable standard function keys."),

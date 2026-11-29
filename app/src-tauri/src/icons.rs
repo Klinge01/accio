@@ -1,6 +1,5 @@
 //! Finder icons for launcher results, served to the webview as `icon://localhost/?path=…`.
 
-use crate::state::AppState;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -8,7 +7,7 @@ use std::{
     time::SystemTime,
 };
 use tauri::{
-    Manager, Runtime, UriSchemeContext, UriSchemeResponder,
+    Runtime, UriSchemeContext, UriSchemeResponder,
     http::{Request, Response, StatusCode, header},
 };
 
@@ -19,21 +18,14 @@ const CACHE_LIMIT: usize = 512;
 type Cached = (Option<SystemTime>, Arc<[u8]>);
 static CACHE: LazyLock<Mutex<HashMap<PathBuf, Cached>>> = LazyLock::new(Default::default);
 
+/// Answers with the icon of any existing path. Only Accio's own windows can ask, and an
+/// icon tells them nothing the launcher and the app hotkey list do not already show.
 pub fn serve<R: Runtime>(
-    context: UriSchemeContext<'_, R>,
+    _context: UriSchemeContext<'_, R>,
     request: Request<Vec<u8>>,
     responder: UriSchemeResponder,
 ) {
-    let enabled = context
-        .app_handle()
-        .try_state::<AppState>()
-        .is_some_and(|state| {
-            let prefs = state.preferences.lock().unwrap();
-            prefs.navigation || prefs.file_search
-        });
-    let path = enabled
-        .then(|| requested_path(request.uri().query()))
-        .flatten();
+    let path = requested_path(request.uri().query());
     tauri::async_runtime::spawn_blocking(move || {
         let response = match path.and_then(|path| png(&path)) {
             Some(bytes) => Response::builder()
