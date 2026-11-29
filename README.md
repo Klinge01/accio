@@ -113,7 +113,8 @@ go back or close the launcher. **⌘,** opens Settings.
 |---|---|
 | `good` or `/good` | Find and open installed apps |
 | `#quarterly report` | Find a file or folder by filename |
-| `(72 + 18) / 3` | Calculate locally. Return copies the result |
+| `(72 + 18) / 3` or `15% of 60` | Calculate locally. Return copies the result |
+| `Kill Process` | Find a process by name or PID and confirm to force quit it |
 | `Accio Notes` or `@notes` | Ask your notes |
 | `Accio Code` or `@code` | Choose an indexed repository and ask about its code |
 | `Accio Settings` | Open Settings |
@@ -126,6 +127,22 @@ sources or ingesting file contents.
 
 After you open a result, Accio remembers the choice locally for the same search. For
 example, open Goodnotes from the results for `good` and it appears first the next time.
+
+### App hotkeys
+
+In **Settings → Shortcut & panel → App hotkeys**, choose an application, enter a
+shortcut such as `F1`, and save it. The shortcut launches the app if needed.
+For a running app it asks macOS to focus the most recently active window.
+Press it while the app is frontmost to hide it. Press it again to bring it back.
+If the top row sends media controls, hold Fn or enable standard function keys
+in macOS Keyboard settings.
+
+### Kill Process
+
+Open **Kill Process** and type a name or PID. Press Return on a process to review
+the selection, then Return again to force quit it. Escape cancels the confirmation.
+The command shows processes owned by your user and checks the selected process
+again before sending the signal.
 
 ## Ask your notes
 

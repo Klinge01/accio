@@ -30,6 +30,7 @@ pub struct Preferences {
     pub navigation: bool,
     pub file_search: bool,
     pub shortcut: String,
+    pub app_shortcuts: Vec<crate::app_shortcuts::AppShortcut>,
     pub panel_width: u32,
     pub panel_height: u32,
     pub reset_minutes: u32,
@@ -52,6 +53,7 @@ impl Default for Preferences {
             navigation: false,
             file_search: false,
             shortcut: "Alt+Space".into(),
+            app_shortcuts: Vec::new(),
             panel_width: 860,
             panel_height: 620,
             reset_minutes: 10,
@@ -88,7 +90,7 @@ impl Preferences {
         Ok(preferences)
     }
 
-    fn save(&self, store: &Store) -> Result<()> {
+    pub(crate) fn save(&self, store: &Store) -> Result<()> {
         store.set_setting("preferences", &serde_json::to_string(self)?)
     }
 

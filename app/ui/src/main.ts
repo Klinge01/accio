@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Chat, debounce, shouldShowCitations } from "./chat";
-import { calculate, commandEntries, route, type Entry, type PathEntry } from "./launcher";
+import { calculate, commandEntries, route, type Entry, type PathEntry, type ProcessMatch } from "./launcher";
 import { mountVoice } from "./voice";
 import "../styles.css";
 
@@ -105,12 +105,14 @@ function setStreaming(streaming: boolean) {
   submit.setAttribute("aria-label", submit.title);
 }
 
-let mode: "launcher" | "repos" | "chat" = "launcher";
+let mode: "launcher" | "repos" | "processes" | "chat" = "launcher";
 let codeQuestion = "";
 let entries: Entry[] = [];
 let selected = 0;
 let searchVersion = 0;
 let pendingSearch: Promise<void> | undefined;
+let confirmProcess: Extract<Entry, { kind: "process" }> | undefined;
+let killingProcess = false;
 
 function updateMode() {
   const inChat = mode === "chat";
@@ -118,14 +120,15 @@ function updateMode() {
   conversation.hidden = !inChat;
   voiceControls.hidden = !inChat;
   launcherShortcuts.hidden = inChat;
-  microphone.hidden = mode === "repos";
+  microphone.hidden = mode === "repos" || mode === "processes";
   resetButton.hidden = !inChat;
   back.hidden = mode === "launcher";
   scopeLabel.hidden = !inChat;
   timings.hidden = !inChat;
   const repo = options.repos.find(({ id }) => id === options.code_scope);
   scopeLabel.textContent = repo ? `Code: ${repo.name}` : `${options.active} of ${options.total} sources`;
-  input.placeholder = mode === "repos" ? "Choose a code repository…"
+  input.placeholder = mode === "processes" ? "Find a process by name or PID…"
+    : mode === "repos" ? "Choose a code repository…"
     : !inChat ? "Search apps and commands…"
     : repo ? `Ask about the ${repo.name} code…` : "Ask about your notes, or anything…";
   input.setAttribute("aria-label", inChat ? "Ask a question" : input.placeholder);
@@ -145,6 +148,7 @@ function updateMode() {
 
 function changeMode(next: typeof mode, value = "") {
   mode = next;
+  confirmProcess = undefined;
   if (next === "chat") loadChatRenderer();
   input.value = value;
   prefetch.cancel();
@@ -162,7 +166,7 @@ function renderResults(next: Entry[], status = "") {
     row.tabIndex = -1;
     row.id = `launcher-result-${index}`;
     row.setAttribute("role", "option");
-    const labels = { app: "Application", file: "File", repo: "Repository", command: "Command", calculator: "Copy result" };
+    const labels = { process: entry.kind === "process" ? `PID ${entry.identity.pid}` : "", app: "Application", file: "File", repo: "Repository", command: "Command", calculator: "Copy result" };
     row.append(element("span", "", entry.title), element("small", "", labels[entry.kind]));
     if ("path" in entry) row.append(element("span", "path", entry.path));
     row.addEventListener("mousedown", (event) => event.preventDefault());
@@ -179,6 +183,10 @@ function selectResult(index: number, scroll = true) {
     return;
   }
   selected = (index + entries.length) % entries.length;
+  if (confirmProcess && entries[selected] !== confirmProcess) {
+    confirmProcess = undefined;
+    launcherStatus.textContent = "";
+  }
   for (const [i, row] of Array.from(results.children).entries()) {
     row.setAttribute("aria-selected", String(i === selected));
   }
@@ -196,6 +204,16 @@ function searchLauncher() {
   pendingSearch = undefined;
   if (mode === "chat") return;
   const text = input.value.trim();
+  if (mode === "processes") {
+    confirmProcess = undefined;
+    renderResults([], "Looking up running processes…");
+    pendingSearch = invoke<ProcessMatch[]>("search_processes", { query: text }).then((processes) => {
+      if (version !== searchVersion) return;
+      const matches: Entry[] = processes.map(({ name, identity }) => ({ kind: "process", title: name, identity }));
+      renderResults(matches, matches.length ? "" : "No matching processes");
+    }).catch((error: unknown) => { if (version === searchVersion) launcherError(error); });
+    return;
+  }
   if (mode === "repos") {
     const repos: Entry[] = options.repos.filter(({ name }) => name.toLowerCase().includes(text.toLowerCase()))
       .map(({ name, id }) => ({ kind: "repo", title: name, id }));
@@ -216,7 +234,7 @@ function searchLauncher() {
   const builtins: Entry[] = explicit ? [] : commandEntries(query);
   if (computed !== undefined) builtins.unshift({ kind: "calculator", title: computed });
   const enabled = kind === "file" ? options.file_search : options.navigation;
-  const search = enabled && query.length <= 160 && (kind === "app" || query !== "");
+  const search = computed === undefined && enabled && query.length <= 160 && (kind === "app" || query !== "");
   const hint = explicit && !enabled ? (kind === "file" ? "Enable file search in Settings → Launcher." : "Enable navigation in Settings → Launcher.")
     : kind === "file" && !query ? "Type a filename after #."
     : query.length > 160 ? "Search is too long"
@@ -268,7 +286,7 @@ async function enterCode(query = "") {
   }
 }
 
-async function activate(entry: Entry) {
+async function activate(entry: Entry, confirmedByReturn = false) {
   if (mode === "launcher" && input.value.trim().startsWith("@")) {
     await launchShortcut(input.value.trim());
   } else if ("path" in entry) {
@@ -278,6 +296,27 @@ async function activate(entry: Entry) {
     codeQuestion = "";
     await enterChat(entry.id);
     if (query) await submitQuestion(query, false);
+  } else if (entry.kind === "process") {
+    if (killingProcess) return;
+    if (confirmProcess !== entry || !confirmedByReturn) {
+      confirmProcess = entry;
+      launcherStatus.textContent = `Force quit ${entry.title} (PID ${entry.identity.pid})? Press Return to confirm or Esc to cancel.`;
+      selectResult(entries.indexOf(entry), false);
+      input.focus();
+      return;
+    }
+    confirmProcess = undefined;
+    killingProcess = true;
+    try {
+      await invoke("kill_process", { identity: entry.identity });
+      if (mode === "processes") {
+        searchLauncher();
+        await pendingSearch;
+        if (mode === "processes") launcherStatus.textContent = `Terminated ${entry.title} (PID ${entry.identity.pid}).`;
+      }
+    } finally {
+      killingProcess = false;
+    }
   } else if (entry.kind === "calculator") {
     await invoke("copy_calculation", { value: entry.title });
     launcherStatus.textContent = "Copied result";
@@ -285,6 +324,8 @@ async function activate(entry: Entry) {
     await enterChat(null);
   } else if (entry.action === "code") {
     await enterCode();
+  } else if (entry.action === "kill_process") {
+    changeMode("processes");
   } else {
     openSettings();
   }
@@ -502,12 +543,14 @@ form.addEventListener("submit", (event) => {
   event.preventDefault();
   const query = input.value.trim();
   if (mode !== "chat") {
+    const submittedVersion = searchVersion;
+    const reviewed = confirmProcess;
     const activateSelection = async () => {
       if (query.startsWith("@") && mode === "launcher") return launchShortcut(query);
       await pendingSearch;
-      if (mode === "chat" || input.value.trim() !== query) return;
+      if (submittedVersion !== searchVersion || input.value.trim() !== query) return;
       const entry = entries[selected];
-      if (entry) await activate(entry);
+      if (entry) await activate(entry, reviewed === entry);
     };
     void activateSelection().catch(launcherError);
     return;
@@ -581,6 +624,10 @@ input.addEventListener("input", () => {
   } else prefetch();
 });
 input.addEventListener("keydown", (event) => {
+  if (mode === "processes" && event.key === "Enter" && event.repeat) {
+    event.preventDefault();
+    return;
+  }
   if (mode !== "chat" && (event.key === "ArrowDown" || event.key === "ArrowUp") && entries.length) {
     event.preventDefault();
     selectResult(selected + (event.key === "ArrowDown" ? 1 : -1));
@@ -606,6 +653,11 @@ document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
     event.preventDefault();
     if (voice.active()) { voice.cancel(); cancelAnswer(); return; }
+    if (confirmProcess) {
+      confirmProcess = undefined;
+      launcherStatus.textContent = "";
+      return;
+    }
     if (mode !== "launcher") { returnToLauncher(); return; }
     void invoke("hide_panel").catch((error: unknown) => showError(String(error)));
   }
