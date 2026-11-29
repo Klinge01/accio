@@ -13,6 +13,13 @@ use tauri_plugin_opener::OpenerExt;
 use tokio_util::sync::CancellationToken;
 
 #[tauri::command]
+pub async fn warm_answer_connection(state: State<'_, AppState>) -> Result<(), ()> {
+    let provider = state.provider.lock().unwrap().clone();
+    provider.warm().await;
+    Ok(())
+}
+
+#[tauri::command]
 pub fn prefetch(query: String, history: Vec<Turn>, spoken: Option<bool>, state: State<'_, AppState>) {
     let query = retrieval_text(&query, spoken);
     let preferences = state.preferences.lock().unwrap();

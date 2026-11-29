@@ -245,3 +245,21 @@ Smaller items found while building and measuring; not requested yet.
   under "Failed files".
 - **Image captions per source:** captions are global opt-in (`ACCIO_CAPTION=1`, ~11–27 s
   per image); a per-source toggle like the PDF mode would allow them for diagram-heavy folders.
+
+
+## Launcher and Eco Mode
+
+**Status:** implemented on the local launcher branch.
+
+- The hotkey opens the launcher on key-down. Holding it still starts voice capture.
+  Launcher queries stay out of notes and code retrieval.
+- **Enable navigation** discovers app bundles automatically. **Enable file search**
+  queries the macOS Spotlight index by filename. Both default off and work independently
+  of Accio's document ingestion. Search choices persist locally.
+- **Accio Notes**, **Accio Code**, and **Accio Settings** are searchable commands.
+  **Accio Code** opens a repository picker when needed. The MCP code search continues
+  to use the same retrieval and source index.
+- Models warm in the background by default. **Eco Mode** opts into the five-minute
+  model release and 30-minute helper shutdown policy.
+
+See [launcher design and verification](superpowers/specs/2026-11-29-launcher-design.md).

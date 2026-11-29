@@ -1,9 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Chat, debounce, shouldShowCitations } from "./chat";
+import { calculate, commandEntries, route, type Entry, type PathEntry } from "./launcher";
 import { mountVoice } from "./voice";
-import { renderMarkdown } from "./render";
-import "katex/dist/katex.min.css";
 import "../styles.css";
 
 interface Citation {
@@ -39,6 +38,15 @@ interface RequestEvent {
 const form = document.querySelector<HTMLFormElement>("#ask-form")!;
 const input = document.querySelector<HTMLInputElement>("#question")!;
 const submit = document.querySelector<HTMLButtonElement>("#submit")!;
+const launcher = document.querySelector<HTMLElement>("#launcher")!;
+const results = document.querySelector<HTMLElement>("#launcher-results")!;
+const launcherStatus = document.querySelector<HTMLElement>("#launcher-status")!;
+const back = document.querySelector<HTMLButtonElement>("#back-to-launcher")!;
+const launcherShortcuts = document.querySelector<HTMLElement>("#launcher-shortcuts")!;
+const voiceControls = document.querySelector<HTMLElement>(".voice-controls")!;
+const resetButton = document.querySelector<HTMLButtonElement>("#reset")!;
+const scopeLabel = document.querySelector<HTMLElement>("#scope")!;
+const microphone = document.querySelector<HTMLButtonElement>("#microphone")!;
 const conversation = document.querySelector<HTMLElement>("#conversation")!;
 const thread = document.querySelector<HTMLElement>("#thread")!;
 const errorLine = document.querySelector<HTMLElement>("#error")!;
@@ -47,6 +55,8 @@ const timings = document.querySelector<HTMLElement>("#timings")!;
 const chat = new Chat();
 const turns = new Map<HTMLElement, TurnView>();
 interface PanelOptions {
+  navigation: boolean;
+  file_search: boolean;
   active: number;
   total: number;
   reset_minutes: number;
@@ -58,19 +68,13 @@ interface PanelOptions {
   shortcut: string;
 }
 
-let options: PanelOptions = { active: 0, total: 0, reset_minutes: 10, profiles: [], repos: [], code_scope: null, voice_read_answers: true, voice_locale: "en-US", shortcut: "Alt+Space" };
+let options: PanelOptions = { navigation: false, file_search: false, active: 0, total: 0, reset_minutes: 10, profiles: [], repos: [], code_scope: null, voice_read_answers: true, voice_locale: "en-US", shortcut: "Alt+Space" };
 async function refreshOptions() {
   options = await invoke<PanelOptions>("panel_options");
-  document.querySelector("#microphone")!.setAttribute("aria-description", `Hold ${options.shortcut} to dictate, then release to send.`);
-  const repo = options.repos.find(({ id }) => id === options.code_scope);
-  document.querySelector("#scope")!.textContent = repo
-    ? `Code: ${repo.name} · @notes to go back`
-    : `${options.active} of ${options.total} sources`;
-  input.placeholder = repo
-    ? `Ask about the ${repo.name} code…`
-    : "Ask about your notes, or anything…";
+  microphone.setAttribute("aria-description", `Hold ${options.shortcut} to dictate, then release to send.`);
+  updateMode();
+  if (mode !== "chat") searchLauncher();
 }
-void refreshOptions().catch(console.error);
 
 function openSettings() {
   void invoke("open_settings").catch((error: unknown) => showError(String(error)));
@@ -79,33 +83,248 @@ function openSettings() {
 let nextId = Date.now();
 let current: TurnView | undefined;
 let frame = 0;
+let markdown: typeof import("./render").renderMarkdown | undefined;
+let markdownLoading = false;
 let mermaidLoaded: Promise<typeof import("mermaid")> | undefined;
 
 function showError(message = "") {
+  if (mode !== "chat") {
+    launcherStatus.textContent = message;
+    return;
+  }
   errorLine.textContent = message;
   errorLine.hidden = !message;
 }
 
 function setStreaming(streaming: boolean) {
+  current?.answer.setAttribute("aria-busy", String(streaming));
+  if (mode !== "chat") return;
   submit.type = streaming ? "button" : "submit";
   submit.textContent = streaming ? "■" : "↵";
   submit.title = streaming ? "Stop answer" : "Send (Return)";
   submit.setAttribute("aria-label", submit.title);
-  current?.answer.setAttribute("aria-busy", String(streaming));
+}
+
+let mode: "launcher" | "repos" | "chat" = "launcher";
+let codeQuestion = "";
+let entries: Entry[] = [];
+let selected = 0;
+let searchVersion = 0;
+let pendingSearch: Promise<void> | undefined;
+
+function updateMode() {
+  const inChat = mode === "chat";
+  launcher.hidden = inChat;
+  conversation.hidden = !inChat;
+  voiceControls.hidden = !inChat;
+  launcherShortcuts.hidden = inChat;
+  microphone.hidden = mode === "repos";
+  resetButton.hidden = !inChat;
+  back.hidden = mode === "launcher";
+  scopeLabel.hidden = !inChat;
+  timings.hidden = !inChat;
+  const repo = options.repos.find(({ id }) => id === options.code_scope);
+  scopeLabel.textContent = repo ? `Code: ${repo.name}` : `${options.active} of ${options.total} sources`;
+  input.placeholder = mode === "repos" ? "Choose a code repository…"
+    : !inChat ? "Search apps and commands…"
+    : repo ? `Ask about the ${repo.name} code…` : "Ask about your notes, or anything…";
+  input.setAttribute("aria-label", inChat ? "Ask a question" : input.placeholder);
+  if (inChat) {
+    for (const attr of ["role", "aria-controls", "aria-expanded", "aria-activedescendant"]) input.removeAttribute(attr);
+    setStreaming(!!current);
+  } else {
+    input.setAttribute("role", "combobox");
+    input.setAttribute("aria-controls", results.id);
+    input.setAttribute("aria-expanded", "true");
+    submit.type = "submit";
+    submit.textContent = "↵";
+    submit.title = "Open (Return)";
+    submit.setAttribute("aria-label", "Open selected result");
+  }
+}
+
+function changeMode(next: typeof mode, value = "") {
+  mode = next;
+  if (next === "chat") loadChatRenderer();
+  input.value = value;
+  prefetch.cancel();
+  updateMode();
+  input.focus();
+  searchLauncher();
+}
+
+function renderResults(next: Entry[], status = "") {
+  entries = next;
+  selected = 0;
+  results.replaceChildren(...next.map((entry, index) => {
+    const row = element("button", "launcher-result");
+    row.type = "button";
+    row.tabIndex = -1;
+    row.id = `launcher-result-${index}`;
+    row.setAttribute("role", "option");
+    const labels = { app: "Application", file: "File", repo: "Repository", command: "Command", calculator: "Copy result" };
+    row.append(element("span", "", entry.title), element("small", "", labels[entry.kind]));
+    if ("path" in entry) row.append(element("span", "path", entry.path));
+    row.addEventListener("mousedown", (event) => event.preventDefault());
+    row.addEventListener("click", () => void activate(entry).catch(launcherError));
+    return row;
+  }));
+  launcherStatus.textContent = status;
+  selectResult(0, false);
+}
+
+function selectResult(index: number, scroll = true) {
+  if (!entries.length) {
+    input.removeAttribute("aria-activedescendant");
+    return;
+  }
+  selected = (index + entries.length) % entries.length;
+  for (const [i, row] of Array.from(results.children).entries()) {
+    row.setAttribute("aria-selected", String(i === selected));
+  }
+  const active = results.children[selected];
+  input.setAttribute("aria-activedescendant", active.id);
+  if (scroll) active.scrollIntoView({ block: "nearest" });
+}
+
+function launcherError(error: unknown) {
+  launcherStatus.textContent = String(error);
+}
+
+function searchLauncher() {
+  const version = ++searchVersion;
+  pendingSearch = undefined;
+  if (mode === "chat") return;
+  const text = input.value.trim();
+  if (mode === "repos") {
+    const repos: Entry[] = options.repos.filter(({ name }) => name.toLowerCase().includes(text.toLowerCase()))
+      .map(({ name, id }) => ({ kind: "repo", title: name, id }));
+    renderResults(repos, repos.length ? "" : options.repos.length ? "No matching repository" : "Add a code repository in Settings → Sources.");
+    return;
+  }
+  if (text.startsWith("@")) {
+    const target = scopePrefix(text);
+    const code = /^@code(?:\s|$)/i.test(text);
+    const entry: Entry = target?.id != null && target.kind === "repo"
+      ? { kind: "repo", title: target.name, id: target.id }
+      : { kind: "command", title: code ? "Accio Code" : "Accio Notes", action: code ? "code" : "notes" };
+    renderResults(code || target ? [entry] : [], code || target ? "" : "Use @code, @notes, or a repository or profile name.");
+    return;
+  }
+  const { kind, query, explicit } = route(text);
+  const computed = explicit ? undefined : calculate(query);
+  const builtins: Entry[] = explicit ? [] : commandEntries(query);
+  if (computed !== undefined) builtins.unshift({ kind: "calculator", title: computed });
+  const enabled = kind === "file" ? options.file_search : options.navigation;
+  const search = enabled && query.length <= 160 && (kind === "app" || query !== "");
+  const hint = explicit && !enabled ? (kind === "file" ? "Enable file search in Settings → Launcher." : "Enable navigation in Settings → Launcher.")
+    : kind === "file" && !query ? "Type a filename after #."
+    : query.length > 160 ? "Search is too long"
+    : !text && !options.navigation ? "Enable application search in Settings → Launcher."
+    : search ? (kind === "file" ? "Searching filenames…" : "")
+    : builtins.length ? "" : "No matching command";
+  renderResults(builtins, hint);
+  if (!search) return;
+  const lookup = async () => {
+    try {
+      const paths = await invoke<PathEntry[]>("launcher_search", { kind, query });
+      if (version !== searchVersion) return;
+      const exact = builtins.filter(({ title, kind }) => kind === "calculator" || title.toLowerCase() === query.toLowerCase());
+      const others = builtins.filter((item) => !exact.includes(item));
+      const next = [
+        ...paths.filter(({ preferred }) => preferred),
+        ...(text === "" ? builtins : exact),
+        ...paths.filter(({ preferred }) => !preferred),
+        ...(text === "" ? [] : others),
+      ];
+      renderResults(next, next.length ? "" : kind === "file" ? "No matching filenames" : "No matching applications or commands");
+    } catch (error) {
+      if (version === searchVersion) launcherError(error);
+    }
+  };
+  pendingSearch = kind === "file"
+    ? new Promise<void>((resolve) => setTimeout(resolve, 90)).then(() => {
+        if (version === searchVersion) return lookup();
+      })
+    : lookup();
+}
+
+async function enterChat(id: number | null, query = "") {
+  if (id !== options.code_scope) {
+    reset();
+    await useCodeScope(id);
+  }
+  changeMode("chat", query);
+  void invoke("warm_answer_connection").catch(console.error);
+}
+
+async function enterCode(query = "") {
+  if (options.repos.length === 1) {
+    await enterChat(options.repos[0].id);
+    if (query) await submitQuestion(query, false);
+  } else {
+    codeQuestion = query;
+    changeMode("repos");
+  }
+}
+
+async function activate(entry: Entry) {
+  if (mode === "launcher" && input.value.trim().startsWith("@")) {
+    await launchShortcut(input.value.trim());
+  } else if ("path" in entry) {
+    await invoke("launcher_open", { kind: entry.kind, query: route(input.value).query, path: entry.path });
+  } else if (entry.kind === "repo") {
+    const query = codeQuestion;
+    codeQuestion = "";
+    await enterChat(entry.id);
+    if (query) await submitQuestion(query, false);
+  } else if (entry.kind === "calculator") {
+    await invoke("copy_calculation", { value: entry.title });
+    launcherStatus.textContent = "Copied result";
+  } else if (entry.action === "notes") {
+    await enterChat(null);
+  } else if (entry.action === "code") {
+    await enterCode();
+  } else {
+    openSettings();
+  }
+}
+
+async function launchShortcut(query: string) {
+  const code = /^@code(?:\s+|$)/i.exec(query);
+  if (code) {
+    await enterCode(query.slice(code[0].length).trim());
+    return;
+  }
+  const target = scopePrefix(query);
+  if (!target) return;
+  await enterChat(target.kind === "profile" ? null : target.id, query);
+  await submitQuestion(query, false);
 }
 
 const prefetch = debounce((spoken = false) => {
   const query = input.value.trim();
-  if (query && !query.startsWith("@") && !current) {
+  if (mode === "chat" && query && !query.startsWith("@") && !current) {
     void invoke("prefetch", { query, history: chat.recentTurns(), spoken }).catch(console.error);
   }
 }, 150);
 
+let voiceChat: Promise<void> | undefined;
+function prepareVoiceChat() {
+  if (voiceChat) return voiceChat;
+  if (mode === "chat") return Promise.resolve();
+  voiceChat = enterChat(null, input.value).finally(() => { voiceChat = undefined; });
+  return voiceChat;
+}
+
 const voice = mountVoice({
   input,
-  prefetch: () => prefetch(true),
+  start: () => { void prepareVoiceChat().catch((error: unknown) => showError(String(error))); },
+  prefetch: () => { void prepareVoiceChat().then(() => prefetch(true)).catch(console.error); },
   interrupt: cancelAnswer,
-  submit: (query) => { void submitQuestion(query, true); },
+  submit: (query) => {
+    void prepareVoiceChat().then(() => submitQuestion(query, true)).catch((error: unknown) => showError(String(error)));
+  },
   error: showError,
   readAnswers: () => options.voice_read_answers,
   locale: () => options.voice_locale,
@@ -144,10 +363,20 @@ function createTurn(id: number, query: string): TurnView {
   return turn;
 }
 
+function loadChatRenderer() {
+  if (markdownLoading) return;
+  markdownLoading = true;
+  void Promise.all([import("./render"), import("katex/dist/katex.min.css")]).then(([renderer]) => {
+    markdown = renderer.renderMarkdown;
+    for (const turn of turns.values()) renderTurn(turn);
+  }).catch(console.error);
+}
+
 function renderTurn(turn: TurnView) {
   const nearBottom = conversation.scrollHeight - conversation.scrollTop - conversation.clientHeight < 65;
   const hits = shouldShowCitations(turn.text, turn.hits.length) ? turn.hits : [];
-  turn.answer.innerHTML = renderMarkdown(turn.text, hits.length);
+  if (markdown) turn.answer.innerHTML = markdown(turn.text, hits.length);
+  else turn.answer.textContent = turn.text;
   if (turn.sources.hidden !== (hits.length === 0) || turn.sourceList.childElementCount !== hits.length) {
     listCitations(turn, hits);
   }
@@ -255,11 +484,13 @@ type Target = { kind: "profile" | "repo"; id: number | null; name: string };
 /** `@name` at the start of a question: a profile, a code repository, or `@notes`. */
 function scopePrefix(query: string): Target | undefined {
   const lower = query.toLowerCase();
+  if (/^@notes(?:\s|$)/.test(lower)) {
+    return { kind: "repo", id: null, name: "notes" };
+  }
   const targets: Target[] = [
     ...options.repos.map(({ id, name }) => ({ kind: "repo" as const, id, name })),
     ...options.profiles.map(({ id, name }) => ({ kind: "profile" as const, id, name })),
   ];
-  if (options.code_scope !== null) targets.push({ kind: "repo", id: null, name: "notes" });
   return targets.filter(({ name }) => {
     const prefix = `@${name.toLowerCase()}`;
     return lower === prefix || lower.startsWith(`${prefix} `);
@@ -270,9 +501,24 @@ let switchingProfile = false;
 form.addEventListener("submit", (event) => {
   event.preventDefault();
   const query = input.value.trim();
+  if (mode !== "chat") {
+    const activateSelection = async () => {
+      if (query.startsWith("@") && mode === "launcher") return launchShortcut(query);
+      await pendingSearch;
+      if (mode === "chat" || input.value.trim() !== query) return;
+      const entry = entries[selected];
+      if (entry) await activate(entry);
+    };
+    void activateSelection().catch(launcherError);
+    return;
+  }
   if (!query) return;
   voice.cancel();
-  void submitQuestion(query, false);
+  if (/^@code(?:\s|$)/i.test(query)) {
+    void launchShortcut(query).catch((error: unknown) => showError(String(error)));
+  } else {
+    void submitQuestion(query, false);
+  }
 });
 
 async function submitQuestion(query: string, spoken: boolean) {
@@ -285,7 +531,7 @@ async function submitQuestion(query: string, spoken: boolean) {
       if (target.kind === "profile") {
         if (options.code_scope !== null) await useCodeScope(null);
         await invoke("use_profile", { id: target.id });
-      } else {
+      } else if (options.code_scope !== target.id) {
         await useCodeScope(target.id);
       }
       chat.reset();
@@ -326,20 +572,41 @@ submit.addEventListener("click", (event) => {
     input.focus();
   }
 });
-input.addEventListener("input", () => prefetch());
+input.addEventListener("input", () => {
+  if (mode !== "chat") searchLauncher();
+  else if (/^[#\/]/.test(input.value)) {
+    const query = input.value;
+    cancelAnswer();
+    changeMode("launcher", query);
+  } else prefetch();
+});
 input.addEventListener("keydown", (event) => {
-  if (event.key === "Enter" && !event.isComposing && current && input.value.trim()) {
+  if (mode !== "chat" && (event.key === "ArrowDown" || event.key === "ArrowUp") && entries.length) {
+    event.preventDefault();
+    selectResult(selected + (event.key === "ArrowDown" ? 1 : -1));
+    return;
+  }
+  if (mode === "chat" && event.key === "Enter" && !event.isComposing && current && input.value.trim()) {
     event.preventDefault();
     cancelAnswer();
     form.requestSubmit();
   }
 });
 document.querySelector("#settings")!.addEventListener("click", openSettings);
-document.querySelector("#reset")!.addEventListener("click", () => reset(true));
+resetButton.addEventListener("click", () => reset(true));
+back.addEventListener("click", returnToLauncher);
+
+function returnToLauncher() {
+  voice.cancel();
+  cancelAnswer();
+  codeQuestion = "";
+  changeMode("launcher");
+}
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
     event.preventDefault();
     if (voice.active()) { voice.cancel(); cancelAnswer(); return; }
+    if (mode !== "launcher") { returnToLauncher(); return; }
     void invoke("hide_panel").catch((error: unknown) => showError(String(error)));
   }
   if (event.metaKey && event.key === ",") {
@@ -348,7 +615,7 @@ document.addEventListener("keydown", (event) => {
   }
   if (event.metaKey && event.key.toLowerCase() === "n") {
     event.preventDefault();
-    reset(true);
+    if (mode === "chat") reset(true);
   }
 });
 
@@ -368,6 +635,8 @@ conversation.addEventListener("click", (event) => {
 
 void Promise.all([
   ...voice.subscriptions,
+  listen("launcher://preferences", () => void refreshOptions().catch(console.error)),
+  listen("launcher://apps", () => { if (mode === "launcher" && route(input.value).kind === "app") searchLauncher(); }),
   listen("sources://changed", () => void refreshOptions().catch(console.error)),
   listen<number | null>("scope://changed", ({ payload }) => {
     if (current?.id === payload) { voice.stopSpeaking(); cancelAnswer(); }
@@ -383,7 +652,7 @@ void Promise.all([
   listen<number>("panel://shown", ({ payload: hiddenMs }) => {
     document.querySelector<HTMLElement>("#drop-overlay")!.hidden = true;
     if (options.reset_minutes > 0 && hiddenMs > options.reset_minutes * 60_000) reset();
-    input.focus();
+    changeMode("launcher");
   }),
   listen<RequestEvent & { hits: Citation[]; retrieval_ms: number; provider: string; answer_locale: string | null }>("answer://meta", ({ payload }) => {
     if (!current || payload.request_id !== current.id) return;
@@ -416,3 +685,6 @@ void Promise.all([
   }),
   listen<RequestEvent & { message: string }>("answer://error", ({ payload }) => handleError(payload)),
 ]).catch((error: unknown) => showError(String(error)));
+
+changeMode("launcher");
+void refreshOptions().catch(console.error);

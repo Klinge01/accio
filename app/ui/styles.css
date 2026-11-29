@@ -178,3 +178,26 @@ footer #settings { font: inherit; }
   font-size: 11px;
 }
 .voice-controls button { padding: 4px 6px; border-radius: 5px; }
+
+#launcher {
+  min-height: 0;
+  overflow: auto;
+  padding: 8px 16px 12px;
+}
+#launcher-results { display: grid; gap: 3px; }
+.launcher-result {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 2px 12px;
+  width: 100%;
+  padding: 8px 11px;
+  text-align: left;
+}
+.launcher-result[aria-selected="true"] { background: var(--accent-bg); color: var(--accent); }
+.launcher-result span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.launcher-result small, #launcher-status { font-size: 12px; color: var(--muted); }
+.launcher-result .path { grid-column: 1 / -1; font-size: 11px; color: var(--muted); }
+#launcher-status { margin: 8px 11px; }
+#launcher-status:empty { display: none; }
+#launcher-shortcuts { margin-right: auto; }

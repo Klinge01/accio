@@ -1,6 +1,7 @@
 mod commands;
 mod diagnostics;
 mod drop_target;
+mod launcher;
 mod panel;
 mod settings;
 mod state;
@@ -9,7 +10,7 @@ mod voice;
 mod voice_worker;
 
 use accio_core::{
-    code::CodeService, config::Config, engine::Engine, ingest::IngestManager,
+    code::CodeService, config::Config, engine::Engine, ingest::IngestManager, lang::Lang,
     models::SidecarEmbedder,
 };
 use state::AppState;
@@ -17,11 +18,32 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use tauri::{ActivationPolicy, Manager, WindowEvent};
+use tauri::{ActivationPolicy, AppHandle, Manager, WindowEvent};
 
 const MODEL_RELEASE_AFTER: Duration = Duration::from_secs(5 * 60);
 const MODEL_HELPER_STOP_AFTER: Duration = Duration::from_secs(30 * 60);
 const MODEL_IDLE_CHECK_INTERVAL: Duration = Duration::from_secs(15);
+
+fn warm_models(app: AppHandle) {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let engine = &state.engine;
+        if state.preferences.lock().unwrap().eco_mode {
+            return;
+        }
+        if let Err(error) = engine.embedder().embed_query("warm up") {
+            diagnostics::log(&engine.config().home, &format!("Warming embedding model: {error:#}"));
+        }
+        if engine.config().translate {
+            for (text, target) in [("hello", Lang::De), ("hallo", Lang::En)] {
+                if state.preferences.lock().unwrap().eco_mode {
+                    break;
+                }
+                let _ = engine.embedder().translate(text, target);
+            }
+        }
+    });
+}
 
 /// Apps launched from Finder/launchd get PATH=/usr/bin:/bin:/usr/sbin:/sbin, so `uv`
 /// (ingestion worker) and `soffice` (.ppt conversion) would not resolve. Append the
@@ -80,11 +102,15 @@ fn main() {
             voice::voice_speak,
             voice::voice_stop_playback,
             commands::prefetch,
+            commands::warm_answer_connection,
             commands::cancel_answer,
             commands::open_citation,
             commands::use_code_scope,
             commands::hide_panel,
             settings::open_settings,
+            launcher::launcher_search,
+            launcher::launcher_open,
+            launcher::copy_calculation,
             settings::panel_options,
             settings::settings_snapshot,
             settings::change_preference,
@@ -111,19 +137,6 @@ fn main() {
             diagnostics::log(&cfg.home, "Accio started");
             let embedder = Arc::new(SidecarEmbedder::lazy(cfg.embed_cmd.clone()));
             let engine = Engine::new(cfg, embedder.clone())?;
-            let idle_embedder = Arc::downgrade(&embedder);
-            tauri::async_runtime::spawn(async move {
-                loop {
-                    tokio::time::sleep(MODEL_IDLE_CHECK_INTERVAL).await;
-                    let Some(embedder) = idle_embedder.upgrade() else {
-                        break;
-                    };
-                    let _ = tokio::task::spawn_blocking(move || {
-                        embedder.unload_if_idle(MODEL_RELEASE_AFTER, MODEL_HELPER_STOP_AFTER);
-                    })
-                    .await;
-                }
-            });
             let preferences = settings::Preferences::load(engine.store(), engine.config())?;
             let provider = preferences
                 .answer_provider(engine.config())
@@ -160,8 +173,13 @@ fn main() {
                     &format!("Code search for agents unavailable: {error:#}"),
                 );
             }
+            let launcher = launcher::Launcher::load(engine.store()).unwrap_or_else(|error| {
+                diagnostics::log(&engine.config().home, &format!("Loading launcher choices: {error:#}"));
+                launcher::Launcher::default()
+            });
             app.manage(AppState {
                 engine,
+                launcher,
                 ingest,
                 code,
                 provider: Mutex::new(provider),
@@ -180,6 +198,31 @@ fn main() {
                     format!("Registering the panel shortcut: {error}"),
                 );
             }
+            let handle = app.handle().clone();
+            warm_models(handle.clone());
+            tauri::async_runtime::spawn(async move {
+                let mut apps_refresh = tokio::time::interval(Duration::from_secs(60));
+                let mut idle_check = tokio::time::interval(MODEL_IDLE_CHECK_INTERVAL);
+                loop {
+                    tokio::select! {
+                        _ = apps_refresh.tick() => launcher::refresh_apps(&handle).await,
+                        _ = idle_check.tick() => {
+                            let state = handle.state::<AppState>();
+                            if state.preferences.lock().unwrap().eco_mode {
+                                let embedder = embedder.clone();
+                                let handle = handle.clone();
+                                let _ = tokio::task::spawn_blocking(move || {
+                                    let state = handle.state::<AppState>();
+                                    let eco_mode = state.preferences.lock().unwrap().eco_mode;
+                                    if eco_mode {
+                                        embedder.unload_if_idle(MODEL_RELEASE_AFTER, MODEL_HELPER_STOP_AFTER);
+                                    }
+                                }).await;
+                            }
+                        }
+                    }
+                }
+            });
             Ok(())
         })
         .on_window_event(|window, event| {

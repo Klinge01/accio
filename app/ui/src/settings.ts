@@ -22,6 +22,9 @@ interface Preferences {
   excerpts: number;
   memory: number;
   prefetch: boolean;
+  eco_mode: boolean;
+  navigation: boolean;
+  file_search: boolean;
   shortcut: string;
   panel_width: number;
   panel_height: number;
@@ -55,7 +58,7 @@ interface Snapshot {
   launch_status: number;
 }
 
-const sections = ["Model", "Sources", "Profiles", "Search", "Shortcut & panel", "Voice", "Privacy", "Data"] as const;
+const sections = ["Model", "Sources", "Profiles", "Launcher", "Search", "Shortcut & panel", "Voice", "Privacy", "Data"] as const;
 type Section = typeof sections[number];
 
 const nav = document.querySelector("nav")!;
@@ -171,6 +174,7 @@ function render(section = current, clearStatus = true) {
     case "Model": renderModel(); break;
     case "Sources": renderSources(); break;
     case "Profiles": renderProfiles(); break;
+    case "Launcher": renderLauncher(); break;
     case "Search": renderSearch(); break;
     case "Voice": renderVoice(); break;
     case "Shortcut & panel": renderPanel(); break;
@@ -498,6 +502,18 @@ function renderProfiles() {
     })));
     content.append(card);
   }
+}
+
+function renderLauncher() {
+  const prefs = snapshot.preferences;
+  content.append(
+    checkbox("Enable navigation", prefs.navigation, (enabled) => update({ kind: "navigation", enabled })),
+    hint("Find and open installed apps by name. Type / to search only applications."),
+    checkbox("Enable file search", prefs.file_search, (enabled) => update({ kind: "file_search", enabled })),
+    hint("Type # before a filename to search the macOS Spotlight index."),
+    checkbox("Eco Mode", prefs.eco_mode, (enabled) => update({ kind: "eco_mode", enabled })),
+    hint("Release notes models after 5 minutes idle and stop their helper after 30 minutes. The next notes search takes longer.")
+  );
 }
 
 function renderSearch() {

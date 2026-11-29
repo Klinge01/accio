@@ -8,8 +8,8 @@
   <body>
     <main class="panel">
       <form id="ask-form" class="composer">
-        <label class="sr-only" for="question">Ask a question</label>
-        <input id="question" placeholder="Ask about your notes, or anything…" autocomplete="off" autofocus />
+        <label class="sr-only" for="question">Search Accio</label>
+        <input id="question" placeholder="Search apps and commands…" autocomplete="off" autofocus />
         <button id="microphone" type="button" aria-label="Dictate a question" aria-pressed="false" title="Dictate a question">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
             <rect x="9" y="2.5" width="6" height="12" rx="3"/>
@@ -18,21 +18,27 @@
         </button>
         <button id="submit" type="submit" title="Send (Return)" aria-label="Send question">↵</button>
       </form>
-      <div id="conversation" tabindex="0" aria-label="Conversation">
+      <section id="launcher" aria-label="Launcher">
+        <div id="launcher-results" role="listbox" aria-label="Search results"></div>
+        <p id="launcher-status" role="status"></p>
+      </section>
+      <div id="conversation" hidden tabindex="0" aria-label="Conversation">
         <div id="thread"></div>
         <div id="error" role="alert" hidden></div>
       </div>
       <div id="drop-overlay" hidden>Drop to ingest files or folders</div>
-      <div class="voice-controls">
+      <div class="voice-controls" hidden>
         <button id="voice-conversation" type="button" aria-pressed="false">Conversation mode</button>
         <button id="stop-speech" type="button" hidden>Stop speaking</button>
         <span id="voice-status" role="status"></span>
       </div>
       <footer>
+        <button id="back-to-launcher" type="button" hidden>Back to launcher</button>
+        <span id="launcher-shortcuts"><kbd>↑↓</kbd> Select <kbd>↵</kbd> Open</span>
         <span id="timings" role="status"></span>
         <span id="scope"></span>
         <button id="settings" type="button" title="Settings (Command-,)">Settings</button>
-        <button id="reset" type="button" title="New chat (Command-N)">New chat <kbd>⌘N</kbd></button>
+        <button id="reset" hidden type="button" title="New chat (Command-N)">New chat <kbd>⌘N</kbd></button>
       </footer>
     </main>
     <script type="module" src="/src/main.ts"></script>

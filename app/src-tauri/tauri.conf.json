@@ -32,6 +32,7 @@
       },
       {
         "label": "settings",
+        "create": false,
         "url": "settings.html",
         "title": "Accio Settings",
         "width": 770,

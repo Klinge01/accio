@@ -26,6 +26,9 @@ pub struct Preferences {
     pub excerpts: usize,
     pub memory: usize,
     pub prefetch: bool,
+    pub eco_mode: bool,
+    pub navigation: bool,
+    pub file_search: bool,
     pub shortcut: String,
     pub panel_width: u32,
     pub panel_height: u32,
@@ -45,6 +48,9 @@ impl Default for Preferences {
             excerpts: 8,
             memory: 6,
             prefetch: true,
+            eco_mode: false,
+            navigation: false,
+            file_search: false,
             shortcut: "Alt+Space".into(),
             panel_width: 860,
             panel_height: 620,
@@ -144,10 +150,21 @@ fn save_key(_provider: Provider, _key: &str) -> Result<()> {
 }
 
 pub fn show(app: &AppHandle) -> Result<()> {
-    if let Some(window) = app.get_webview_window("settings") {
-        window.show()?;
-        window.set_focus()?;
-    }
+    let window = match app.get_webview_window("settings") {
+        Some(window) => window,
+        None => {
+            let config = app
+                .config()
+                .app
+                .windows
+                .iter()
+                .find(|window| window.label == "settings")
+                .context("missing settings window configuration")?;
+            tauri::WebviewWindowBuilder::from_config(app, config)?.build()?
+        }
+    };
+    window.show()?;
+    window.set_focus()?;
     Ok(())
 }
 
@@ -181,7 +198,7 @@ pub fn apply_profile(app: &AppHandle, id: i64) -> Result<()> {
 }
 
 #[tauri::command]
-pub fn open_settings(app: AppHandle) -> Result<(), String> {
+pub async fn open_settings(app: AppHandle) -> Result<(), String> {
     show(&app).map_err(message)
 }
 
@@ -201,6 +218,7 @@ pub fn panel_options(state: State<'_, AppState>) -> Result<Value, String> {
         accio_core::store::Scope::Notes => None,
     };
     Ok(json!({
+        "navigation": prefs.navigation, "file_search": prefs.file_search,
         "voice_read_answers": prefs.voice_read_answers, "voice_locale": prefs.voice_locale, "shortcut": prefs.shortcut,
         "active": sources.iter().filter(|source| source.enabled).count(),
         "total": sources.len(), "reset_minutes": prefs.reset_minutes,
@@ -244,6 +262,9 @@ pub enum PreferenceChange {
         memory: usize,
         prefetch: bool,
     },
+    EcoMode { enabled: bool },
+    Navigation { enabled: bool },
+    FileSearch { enabled: bool },
     Panel {
         width: u32,
         height: u32,
@@ -309,6 +330,9 @@ pub fn change_preference(
                 updated.memory = memory;
                 updated.prefetch = prefetch;
             }
+            PreferenceChange::EcoMode { enabled } => updated.eco_mode = enabled,
+            PreferenceChange::Navigation { enabled } => updated.navigation = enabled,
+            PreferenceChange::FileSearch { enabled } => updated.file_search = enabled,
             PreferenceChange::Panel {
                 width,
                 height,
@@ -379,8 +403,21 @@ pub fn change_preference(
         if !updated.prefetch {
             engine.prefetch(String::new());
         }
+        let warm_models = prefs.eco_mode && !updated.eco_mode;
+        let refresh_apps = prefs.navigation != updated.navigation;
+        let launcher_changed = refresh_apps || prefs.file_search != updated.file_search;
         *prefs = updated;
         drop(prefs);
+        if warm_models {
+            crate::warm_models(app.clone());
+        }
+        if launcher_changed {
+            let _ = app.emit("launcher://preferences", ());
+        }
+        if refresh_apps {
+            let handle = app.clone();
+            tauri::async_runtime::spawn(async move { crate::launcher::refresh_apps(&handle).await });
+        }
         tray::refresh(&app);
         Ok(())
     };
@@ -707,5 +744,21 @@ pub fn launch_at_login(enabled: bool, window: WebviewWindow) -> Result<isize, St
     {
         let _ = enabled;
         Err("launch at login requires macOS".into())
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_preferences_keep_models_warm_and_system_searches_off() -> Result<()> {
+        let preferences: Preferences = serde_json::from_str(r#"{"prefetch":false}"#)?;
+        assert!(!preferences.eco_mode);
+        assert!(!preferences.navigation);
+        assert!(!preferences.file_search);
+        assert!(!preferences.prefetch);
+        Ok(())
     }
 }

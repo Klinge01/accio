@@ -43,6 +43,7 @@ impl VoiceState {
 struct HeldShortcut {
     ticket: u64,
     recording: Option<u64>,
+    was_visible: bool,
 }
 
 #[derive(Default)]
@@ -404,16 +405,20 @@ pub fn shortcut(app: &AppHandle, key: ShortcutState) {
                 recording: Some(id),
                 ..
             }) => native::finish(id),
-            Some(_) => {
-                if let Err(error) = panel::toggle(app) {
-                    eprintln!("toggling chat panel: {error}");
+            Some(HeldShortcut { was_visible: true, .. }) => {
+                if let Some(window) = app.get_webview_window("panel")
+                    && let Err(error) = panel::hide(&window)
+                {
+                    eprintln!("hiding launcher: {error}");
                 }
             }
-            None => {}
+            _ => {}
         }
         return;
     }
     let ticket = state.voice.next();
+    let was_visible = app.get_webview_window("panel")
+        .is_some_and(|window| window.is_visible().unwrap_or(false));
     {
         let mut held = state.voice.held.lock().unwrap();
         if held.is_some() {
@@ -422,7 +427,11 @@ pub fn shortcut(app: &AppHandle, key: ShortcutState) {
         *held = Some(HeldShortcut {
             ticket,
             recording: None,
+            was_visible,
         });
+    }
+    if !was_visible && let Err(error) = panel::show(app) {
+        eprintln!("showing launcher: {error}");
     }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {

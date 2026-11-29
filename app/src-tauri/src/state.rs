@@ -18,6 +18,7 @@ pub struct TrayState {
 
 pub struct AppState {
     pub engine: Arc<Engine>,
+    pub launcher: crate::launcher::Launcher,
     pub ingest: Arc<IngestManager>,
     pub code: Arc<CodeService>,
     pub provider: Mutex<Groq>,

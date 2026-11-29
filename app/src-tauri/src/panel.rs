@@ -52,7 +52,5 @@ pub fn show(app: &AppHandle) -> tauri::Result<()> {
         .take()
         .map_or(0, |time| time.elapsed().as_millis() as u64);
     window.emit("panel://shown", hidden_ms)?;
-    let provider = state.provider.lock().unwrap().clone();
-    tauri::async_runtime::spawn(async move { provider.warm().await });
     Ok(())
 }

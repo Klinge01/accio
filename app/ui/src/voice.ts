@@ -12,6 +12,7 @@ interface CaptureEvent {
 interface VoiceActions {
   input: HTMLInputElement;
   prefetch: () => void;
+  start?: () => void;
   interrupt: () => void;
   submit: (text: string) => void;
   error: (text: string) => void;
@@ -101,6 +102,7 @@ export function mountVoice(actions: VoiceActions) {
         stopSpeaking();
         actions.interrupt();
       }
+      actions.start?.();
       actions.error("");
       update("Starting microphone…");
       return;

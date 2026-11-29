@@ -1,19 +1,10 @@
 # Accio
 
-**Summon answers from your own notes.**
-
-Accio is a macOS menu-bar assistant for your notes and documents. Press ⌥Space, ask a
-question, and it searches your Obsidian vaults, PDFs, Office files and images on your Mac,
-then streams an answer from a fast cloud model with clickable sources. Questions your
-notes can't answer get a general answer, marked `(not in notes)`.
-
-It is built for one thing: the shortest possible time from question to first word.
-
-```text
-⌥Space → "Welche Kündigungsfrist steht im Mietvertrag?"
-         retrieval 16 ms · first token 355 ms · ~1000 tok/s
-         → answer with [7] linking to the note it came from
-```
+Accio is a keyboard-first macOS launcher with chat for your notes and code. Press
+⌥Space to search installed apps, find a filename, run a calculation, or open an Accio
+command. **Accio Notes** searches your Obsidian vaults, PDFs, Office files and images,
+then streams an answer with clickable sources. **Accio Code** opens chat for an indexed
+repository. Coding agents can search repositories through Accio's MCP tool.
 
 ## How fast with models loaded
 
@@ -43,13 +34,13 @@ question ──► + German/English translation (local, CPU) ──► embed bot
 ```
 
 - **One resident Rust process** (Tauri) owns the index, search and the Groq client.
-- **The Python model helper** starts on demand. After about five minutes without
-  embedding or translation work, it releases the model weights and GPU cache while
-  keeping the Python runtime available. After 30 minutes without model work, it exits
-  and the next notes search starts it again.
+- **The Python model helper** warms in the background by default and stays in memory.
+  Enable **Eco Mode** in Settings → Launcher to start it on demand, unload its models
+  after five minutes without model work, and stop it after 30 minutes. The next notes
+  or code search reloads the models it needs.
 - A **parser worker** runs only while a folder is being ingested.
-- **Retrieval while typing:** the search runs 150 ms after your last keystroke, so it is
-  usually finished when you press Return.
+- **Retrieval while typing:** after you enter notes or code chat, search starts 150 ms
+  after your last keystroke. Launcher queries use the local app catalog or Spotlight.
 - **German ⇄ English:** each question is also searched in the other language, translated
   locally by opus-mt (~50–100 ms on the CPU), so English questions find German notes and
   the other way round.
@@ -113,17 +104,38 @@ Pushing a tag `v<version>` builds the DMG on GitHub Actions and attaches it to a
 For development, `cargo tauri dev` in `app/src-tauri` runs the Python helpers from the
 checkout and reads a `.env` there (see `.env.example`).
 
-## Use
+## Use the launcher
 
-- **Add a folder:** menu bar icon → Add folder… → choose how its PDFs are extracted:
-  - *Plain text* (fast, ~7 ms/page);
-  - *Markdown* (keeps tables, ~40× slower).
+Press **⌥Space** to open Accio. Use **↑/↓** to select, **Return** to open, and **Esc** to
+go back or close the launcher. **⌘,** opens Settings.
 
-  Progress shows in the menu.
-- **Ask:** ⌥Space, type, Return. Click `[n]` or a source to open it (Markdown opens in Obsidian).
-- **Follow up:** just keep asking; ⌘N starts over. Esc hides the panel.
-- **Re-ingest:** per source in the Sources menu. Only changed files are processed.
-  *Force rebuild* re-processes everything. *Failed files* lists what could not be parsed.
+| Type | Action |
+|---|---|
+| `good` or `/good` | Find and open installed apps |
+| `#quarterly report` | Find a file or folder by filename |
+| `(72 + 18) / 3` | Calculate locally. Return copies the result |
+| `Accio Notes` or `@notes` | Ask your notes |
+| `Accio Code` or `@code` | Choose an indexed repository and ask about its code |
+| `Accio Settings` | Open Settings |
+
+In **Settings → Launcher**, turn on **Enable navigation** for app search and **Enable
+file search** for filenames. Both are off by default. Accio discovers apps automatically
+and uses the macOS Spotlight index for filenames. If Spotlight excludes a location,
+its files will be absent from results. App and filename searches work without adding
+sources or ingesting file contents.
+
+After you open a result, Accio remembers the choice locally for the same search. For
+example, open Goodnotes from the results for `good` and it appears first the next time.
+
+## Ask your notes
+
+- **Add a folder:** menu bar icon → Add folder… → choose *Plain text* for fast PDF extraction
+  or *Markdown* to preserve tables. Progress appears in the menu.
+- **Ask:** open **Accio Notes**, type your question, and press Return. Click a citation to
+  open its source. Markdown citations open in Obsidian.
+- **Follow up:** keep asking in the same chat. **⌘N** starts a new notes conversation.
+- **Re-ingest:** only changed files are processed. *Force rebuild* re-processes everything.
+  *Failed files* lists what could not be parsed.
 
 ## Code repositories (for you and for coding agents)
 
@@ -141,8 +153,9 @@ Warenkorb gespeichert?") and get file:line answers in a fraction of a second.
   - Vue, JS and Python: by declaration.
   - SQL: by statement, naming the tables.
 - **Never mixed into notes:** code repositories don't appear in normal questions.
-- **Ask in the panel:** start with `@<repo name>` (for example `@shop how is a refund
-  processed?`). `@notes` or ⌘N goes back. Sources open at their line in your
+- **Ask in the panel:** open **Accio Code**, type `@code` followed by your question, or
+  target a repo directly with `@<repo name>` (for example `@shop how is a refund
+  processed?`). `@notes` or ⌘N returns to notes. Sources open at their line in your
   editor (`ACCIO_CODE_EDITOR`).
 - **Coding agents:** register the MCP server that ships inside the app, once:
 

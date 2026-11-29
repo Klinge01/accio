@@ -28,3 +28,6 @@ objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSButton", "NSDragging", "NSEvent", "NSPasteboard", "NSPasteboardItem", "NSResponder", "NSStatusBarButton", "NSStatusItem", "NSView", "NSControl", "objc2-core-foundation"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSError", "NSString", "NSGeometry", "objc2-core-foundation"] }
 security-framework = "3"
+
+[dev-dependencies]
+tempfile = "3"
