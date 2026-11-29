@@ -27,7 +27,9 @@ mkdir -p "$ingest"
 cp ingest/pyproject.toml ingest/uv.lock "$ingest/"
 rsync -a --exclude __pycache__ --exclude '*.pyc' ingest/src "$ingest/"
 # Adding files invalidated the bundle's signature; Apple Silicon needs a valid one.
-codesign --force --deep --sign - "$app"
+codesign --force --sign - "$app/Contents/MacOS/accio-mcp"
+codesign --force --sign - --entitlements app/src-tauri/Entitlements.plist "$app"
+codesign --verify --deep --strict "$app"
 
 if [[ "${1:-}" != "--no-dmg" ]]; then
   staging=$(mktemp -d)

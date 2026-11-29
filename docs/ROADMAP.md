@@ -165,7 +165,9 @@ used, profiles, and the few tuning knobs worth exposing. Opened from the tray ("
 
 ### 4. Talk with your sources (speech in, speech out)
 
-**Status:** idea · **Requested:** 2026-11-26
+**Status:** done · **Requested:** 2026-11-26
+
+Hold the panel shortcut to dictate, then release to send. Conversation mode listens between turns while the panel is open. The Voice settings select English or German and control whether Accio reads voice answers aloud. On Apple Silicon, the default is local MLX speech. Voice settings also allow Apple’s on-device speech engines.
 
 **Goal:** Ask by voice and hear the answer, keeping the panel's low latency.
 

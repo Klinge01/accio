@@ -2,11 +2,10 @@
 
 Helsinki-NLP opus-mt (Marian) models, converted for CTranslate2, run int8 on the CPU:
 ~60-120 ms per question, so translation overlaps the GPU embedding without competing
-for it. Models load in the background; until they are ready, translation is skipped
-instead of delaying a question.
+for it. Each direction loads on first use so the first question can use the same
+cross-language retrieval as later questions.
 """
 import os
-import threading
 from typing import Callable
 
 MODELS = {
@@ -47,24 +46,24 @@ def load_pair(pair: str) -> Translate:
 
 
 class Translator:
-    """`translator(text, to)` returns the translation, or None while models load or on failure."""
+    """Load each translation model on demand and reuse it for the life of the helper."""
 
     def __init__(self, load: Callable[[str], Translate] = load_pair):
-        self._pairs: dict[str, Translate] = {}
-        self.ready = threading.Event()
-        threading.Thread(target=self._load_all, args=(load,), daemon=True).start()
-
-    def _load_all(self, load: Callable[[str], Translate]) -> None:
-        for pair in MODELS:
-            try:
-                self._pairs[pair] = load(pair)
-            except Exception as error:  # translation is optional; retrieval still works
-                print(f"translation model {pair} unavailable: {error}", flush=True)
-        self.ready.set()
+        self._load = load
+        self._pairs: dict[str, Translate | None] = {}
 
     def __call__(self, text: str, to: str) -> str | None:
-        pair = self._pairs.get(TARGET_PAIR.get(to, ""))
-        return pair(text) if pair else None
+        pair = TARGET_PAIR.get(to)
+        if pair is None:
+            return None
+        if pair not in self._pairs:
+            try:
+                self._pairs[pair] = self._load(pair)
+            except Exception as error:
+                print(f"translation model {pair} unavailable: {error}", flush=True)
+                self._pairs[pair] = None
+        translate = self._pairs[pair]
+        return translate(text) if translate else None
 
 
 def fetch_models() -> list[str]:

@@ -10,6 +10,12 @@
       <form id="ask-form" class="composer">
         <label class="sr-only" for="question">Ask a question</label>
         <input id="question" placeholder="Ask about your notes, or anything…" autocomplete="off" autofocus />
+        <button id="microphone" type="button" aria-label="Dictate a question" aria-pressed="false" title="Dictate a question">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+            <rect x="9" y="2.5" width="6" height="12" rx="3"/>
+            <path d="M5.5 10.5v1.5a6.5 6.5 0 0 0 13 0v-1.5M12 18.5v3m-3 0h6"/>
+          </svg>
+        </button>
         <button id="submit" type="submit" title="Send (Return)" aria-label="Send question">↵</button>
       </form>
       <div id="conversation" tabindex="0" aria-label="Conversation">
@@ -17,6 +23,11 @@
         <div id="error" role="alert" hidden></div>
       </div>
       <div id="drop-overlay" hidden>Drop to ingest files or folders</div>
+      <div class="voice-controls">
+        <button id="voice-conversation" type="button" aria-pressed="false">Conversation mode</button>
+        <button id="stop-speech" type="button" hidden>Stop speaking</button>
+        <span id="voice-status" role="status"></span>
+      </div>
       <footer>
         <span id="timings" role="status"></span>
         <span id="scope"></span>

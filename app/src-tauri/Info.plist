@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Accio uses your microphone to transcribe voice questions on this Mac.</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>Accio uses on-device speech recognition to turn your voice into a question.</string>
+</dict></plist>

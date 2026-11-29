@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Chat, debounce, shouldShowCitations } from "./chat";
+import { mountVoice } from "./voice";
 import { renderMarkdown } from "./render";
 import "katex/dist/katex.min.css";
 import "../styles.css";
@@ -52,11 +53,15 @@ interface PanelOptions {
   profiles: { id: number; name: string }[];
   repos: { id: number; name: string }[];
   code_scope: number | null;
+  voice_read_answers: boolean;
+  voice_locale: string;
+  shortcut: string;
 }
 
-let options: PanelOptions = { active: 0, total: 0, reset_minutes: 10, profiles: [], repos: [], code_scope: null };
+let options: PanelOptions = { active: 0, total: 0, reset_minutes: 10, profiles: [], repos: [], code_scope: null, voice_read_answers: true, voice_locale: "en-US", shortcut: "Alt+Space" };
 async function refreshOptions() {
   options = await invoke<PanelOptions>("panel_options");
+  document.querySelector("#microphone")!.setAttribute("aria-description", `Hold ${options.shortcut} to dictate, then release to send.`);
   const repo = options.repos.find(({ id }) => id === options.code_scope);
   document.querySelector("#scope")!.textContent = repo
     ? `Code: ${repo.name} · @notes to go back`
@@ -89,12 +94,22 @@ function setStreaming(streaming: boolean) {
   current?.answer.setAttribute("aria-busy", String(streaming));
 }
 
-const prefetch = debounce(() => {
+const prefetch = debounce((spoken = false) => {
   const query = input.value.trim();
   if (query && !query.startsWith("@") && !current) {
-    void invoke("prefetch", { query, history: chat.recentTurns() }).catch(console.error);
+    void invoke("prefetch", { query, history: chat.recentTurns(), spoken }).catch(console.error);
   }
 }, 150);
+
+const voice = mountVoice({
+  input,
+  prefetch: () => prefetch(true),
+  interrupt: cancelAnswer,
+  submit: (query) => { void submitQuestion(query, true); },
+  error: showError,
+  readAnswers: () => options.voice_read_answers,
+  locale: () => options.voice_locale,
+});
 
 /** Retrieval that already ran while typing (prefetch cache hit) takes ~0 ms at send time. */
 function retrievalLabel(ms: number) {
@@ -210,6 +225,7 @@ async function useCodeScope(id: number | null) {
 
 /** New chat. `toNotes`: an explicit ⌘N also leaves a code repository. */
 function reset(toNotes = false) {
+  if (toNotes) voice.cancel();
   if (toNotes && options.code_scope !== null) {
     void useCodeScope(null).catch((error: unknown) => showError(String(error)));
   }
@@ -229,6 +245,7 @@ function handleError(event: RequestEvent & { message: string }) {
   if (!turn || event.request_id !== turn.id) return;
   finish(turn);
   timings.textContent = "";
+  voice.stopSpeaking();
   turn.error.textContent = event.message;
   turn.error.hidden = false;
 }
@@ -250,9 +267,15 @@ function scopePrefix(query: string): Target | undefined {
 }
 
 let switchingProfile = false;
-form.addEventListener("submit", async (event) => {
+form.addEventListener("submit", (event) => {
   event.preventDefault();
-  let query = input.value.trim();
+  const query = input.value.trim();
+  if (!query) return;
+  voice.cancel();
+  void submitQuestion(query, false);
+});
+
+async function submitQuestion(query: string, spoken: boolean) {
   if (!query || switchingProfile) return;
   const target = scopePrefix(query);
   if (target) {
@@ -285,23 +308,25 @@ form.addEventListener("submit", async (event) => {
   const id = ++nextId;
   const history = chat.recentTurns();
   const carry = chat.carry();
+  voice.beginAnswer(id, spoken);
   current = createTurn(id, query);
   input.value = "";
   input.focus();
   timings.textContent = "Searching…";
   setStreaming(true);
-  void invoke("ask", { query, history, requestId: id, carry })
+  void invoke("ask", { query, history, requestId: id, carry, spoken })
     .catch((error: unknown) => handleError({ request_id: id, message: String(error) }));
-});
+}
 
 submit.addEventListener("click", (event) => {
   if (current && submit.type === "button") {
     event.preventDefault();
+    voice.stopSpeaking();
     cancelAnswer();
     input.focus();
   }
 });
-input.addEventListener("input", prefetch);
+input.addEventListener("input", () => prefetch());
 input.addEventListener("keydown", (event) => {
   if (event.key === "Enter" && !event.isComposing && current && input.value.trim()) {
     event.preventDefault();
@@ -314,6 +339,7 @@ document.querySelector("#reset")!.addEventListener("click", () => reset(true));
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
     event.preventDefault();
+    if (voice.active()) { voice.cancel(); cancelAnswer(); return; }
     void invoke("hide_panel").catch((error: unknown) => showError(String(error)));
   }
   if (event.metaKey && event.key === ",") {
@@ -341,9 +367,10 @@ conversation.addEventListener("click", (event) => {
 });
 
 void Promise.all([
+  ...voice.subscriptions,
   listen("sources://changed", () => void refreshOptions().catch(console.error)),
   listen<number | null>("scope://changed", ({ payload }) => {
-    if (current?.id === payload) cancelAnswer();
+    if (current?.id === payload) { voice.stopSpeaking(); cancelAnswer(); }
     prefetch.cancel();
     chat.reset();
     void refreshOptions().catch(console.error);
@@ -358,8 +385,9 @@ void Promise.all([
     if (options.reset_minutes > 0 && hiddenMs > options.reset_minutes * 60_000) reset();
     input.focus();
   }),
-  listen<RequestEvent & { hits: Citation[]; retrieval_ms: number; provider: string }>("answer://meta", ({ payload }) => {
+  listen<RequestEvent & { hits: Citation[]; retrieval_ms: number; provider: string; answer_locale: string | null }>("answer://meta", ({ payload }) => {
     if (!current || payload.request_id !== current.id) return;
+    voice.setAnswerLocale(payload.request_id, payload.answer_locale);
     current.hits = payload.hits;
     current.retrievalMs = payload.retrieval_ms;
     timings.textContent = `${retrievalLabel(current.retrievalMs)} · Waiting for ${payload.provider}…`;
@@ -367,11 +395,13 @@ void Promise.all([
   listen<RequestEvent & { text: string }>("answer://token", ({ payload }) => {
     if (!current || payload.request_id !== current.id) return;
     current.text += payload.text;
+    voice.speak(payload.request_id, payload.text);
     if (!frame) frame = requestAnimationFrame(renderCurrent);
   }),
   listen<RequestEvent & { ttft_ms: number; tok_per_s: number }>("answer://done", ({ payload }) => {
     const turn = current;
     if (!turn || payload.request_id !== turn.id) return;
+    voice.speak(turn.id, "", true);
     finish(turn);
     renderTurn(turn);
     if (turn.text) {

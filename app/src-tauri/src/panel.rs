@@ -7,6 +7,7 @@ pub fn hide(window: &WebviewWindow) -> tauri::Result<()> {
         let state = window.state::<AppState>();
         *state.hidden_at.lock().unwrap() = Some(Instant::now());
         window.hide()?;
+        crate::voice::dismiss(window.app_handle());
     }
     Ok(())
 }
@@ -19,6 +20,16 @@ pub fn toggle(app: &AppHandle) -> tauri::Result<()> {
         return hide(&window);
     }
 
+    show(app)
+}
+
+pub fn show(app: &AppHandle) -> tauri::Result<()> {
+    let Some(window) = app.get_webview_window("panel") else {
+        return Ok(());
+    };
+    if window.is_visible()? {
+        return window.set_focus();
+    }
     let monitor = app
         .cursor_position()
         .ok()

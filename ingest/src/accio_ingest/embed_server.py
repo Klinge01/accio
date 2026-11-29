@@ -6,9 +6,12 @@ Protocol (JSON lines on stdin/stdout):
   request  {"id": int, "translate": str, "to": "de" | "en"}
   response {"id": int, "text": str | null}            null: translation not available yet
   any request may instead get {"id": int, "error": str}
+  request  {"id": int, "release": true}
+  response {"id": int, "released": true}
 Exits on EOF, i.e. when the app quits.
 """
 import base64
+import gc
 import json
 import os
 import struct
@@ -40,7 +43,7 @@ def load_embedder() -> Embed:
     # MLX keeps freed GPU buffers for reuse without bound. Every batch has a different
     # padded shape, so on a long ingestion the cache grew to 25 GB (a large monorepo, ~20k chunks).
     mx.set_cache_limit(CACHE_LIMIT_BYTES)
-    model, tokenizer = load(model_path())
+    model, tokenizer = load(model_path(), lazy=True)
     # fp16 is ~16% faster than the shipped bf16 on Apple GPUs; vectors are identical
     # (measured cosine 1.0000 on 128 real chunks), so existing indexes stay valid.
     model.set_dtype(mx.float16)
@@ -59,26 +62,34 @@ def load_embedder() -> Embed:
 def serve_embeddings(
     stdin: TextIO, stdout: TextIO, embed: Embed | None = None, translate: Translate | None = None
 ) -> None:
-    if translate is None:
-        from .translate import Translator
-
-        translate = Translator()  # loads in the background
-    embed = embed or load_embedder()
     for line in stdin:
         if not line.strip():
             continue
         request = json.loads(line)
         try:
-            if "translate" in request:
+            if request.get("release"):
+                had_embedder = embed is not None
+                embed = translate = None
+                gc.collect()
+                if had_embedder:
+                    import mlx.core as mx
+
+                    mx.clear_cache()
+                response = {"id": request["id"], "released": True}
+            elif "translate" in request:
+                if translate is None:
+                    from .translate import Translator
+
+                    translate = Translator()
                 response = {"id": request["id"], "text": translate(request["translate"], request["to"])}
-                stdout.write(json.dumps(response) + "\n")
-                stdout.flush()
-                continue
-            vectors = embed(request["texts"])
-            dim = len(vectors[0]) if vectors else 0
-            flat = [value for vector in vectors for value in vector]
-            payload = base64.b64encode(struct.pack(f"<{len(flat)}f", *flat)).decode()
-            response = {"id": request["id"], "n": len(vectors), "dim": dim, "f32le": payload}
+            else:
+                if embed is None:
+                    embed = load_embedder()
+                vectors = embed(request["texts"])
+                dim = len(vectors[0]) if vectors else 0
+                flat = [value for vector in vectors for value in vector]
+                payload = base64.b64encode(struct.pack(f"<{len(flat)}f", *flat)).decode()
+                response = {"id": request["id"], "n": len(vectors), "dim": dim, "f32le": payload}
         except Exception as error:  # report and keep serving
             response = {"id": request["id"], "error": f"{type(error).__name__}: {error}"}
         stdout.write(json.dumps(response) + "\n")

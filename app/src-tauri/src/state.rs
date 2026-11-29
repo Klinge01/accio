@@ -27,6 +27,7 @@ pub struct AppState {
     pub answer_cancel: Mutex<Option<(u64, CancellationToken)>>,
     pub hidden_at: Mutex<Option<Instant>>,
     pub tray: Mutex<TrayState>,
+    pub voice: crate::voice::VoiceState,
 }
 
 impl AppState {

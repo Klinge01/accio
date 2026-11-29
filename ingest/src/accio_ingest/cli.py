@@ -13,6 +13,7 @@ def main():
     parser = argparse.ArgumentParser(prog="accio-ingest")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("serve")
+    commands.add_parser("voice-server", help="resident MLX voice helper")
     commands.add_parser("parse").add_argument("path", type=Path)
     commands.add_parser("embed-server", help="resident GPU embedding helper for the app")
     commands.add_parser("fetch-models", help="download the image caption model")
@@ -30,6 +31,10 @@ def main():
         with redirect_stdout(sys.stderr):
             if args.command == "serve":
                 serve(sys.stdin, output)
+            elif args.command == "voice-server":
+                from .voice import serve_voice
+
+                serve_voice(sys.stdin, output)
             elif args.command == "embed-server":
                 from .embed_server import serve_embeddings
 

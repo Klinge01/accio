@@ -5,6 +5,8 @@ mod panel;
 mod settings;
 mod state;
 mod tray;
+mod voice;
+mod voice_worker;
 
 use accio_core::{
     code::CodeService, config::Config, engine::Engine, ingest::IngestManager,
@@ -13,9 +15,13 @@ use accio_core::{
 use state::AppState;
 use std::{
     sync::{Arc, Mutex},
-    time::Instant,
+    time::{Duration, Instant},
 };
 use tauri::{ActivationPolicy, Manager, WindowEvent};
+
+const MODEL_RELEASE_AFTER: Duration = Duration::from_secs(5 * 60);
+const MODEL_HELPER_STOP_AFTER: Duration = Duration::from_secs(30 * 60);
+const MODEL_IDLE_CHECK_INTERVAL: Duration = Duration::from_secs(15);
 
 /// Apps launched from Finder/launchd get PATH=/usr/bin:/bin:/usr/sbin:/sbin, so `uv`
 /// (ingestion worker) and `soffice` (.ppt conversion) would not resolve. Append the
@@ -68,6 +74,11 @@ fn main() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             commands::ask,
+            voice::voice_start,
+            voice::voice_finish,
+            voice::voice_cancel,
+            voice::voice_speak,
+            voice::voice_stop_playback,
             commands::prefetch,
             commands::cancel_answer,
             commands::open_citation,
@@ -98,8 +109,21 @@ fn main() {
             app.set_activation_policy(ActivationPolicy::Accessory);
             let cfg = Config::load()?;
             diagnostics::log(&cfg.home, "Accio started");
-            let embedder = SidecarEmbedder::start(cfg.embed_cmd.clone())?;
-            let engine = Engine::new(cfg, Arc::new(embedder))?;
+            let embedder = Arc::new(SidecarEmbedder::lazy(cfg.embed_cmd.clone()));
+            let engine = Engine::new(cfg, embedder.clone())?;
+            let idle_embedder = Arc::downgrade(&embedder);
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    tokio::time::sleep(MODEL_IDLE_CHECK_INTERVAL).await;
+                    let Some(embedder) = idle_embedder.upgrade() else {
+                        break;
+                    };
+                    let _ = tokio::task::spawn_blocking(move || {
+                        embedder.unload_if_idle(MODEL_RELEASE_AFTER, MODEL_HELPER_STOP_AFTER);
+                    })
+                    .await;
+                }
+            });
             let preferences = settings::Preferences::load(engine.store(), engine.config())?;
             let provider = preferences
                 .answer_provider(engine.config())
@@ -147,6 +171,7 @@ fn main() {
                 answer_cancel: Mutex::new(None),
                 hidden_at: Mutex::new(Some(Instant::now())),
                 tray: Mutex::new(Default::default()),
+                voice: Default::default(),
             });
             tray::install(app.handle())?;
             if let Err(error) = settings::register_shortcut(app.handle(), shortcut) {
@@ -189,7 +214,7 @@ fn main() {
                 && let Some(panel) = window.get_webview_window("panel")
             {
                 match event {
-                    WindowEvent::Focused(false) => {
+                    WindowEvent::Focused(false) if !voice::authorizing() => {
                         let _ = panel::hide(&panel);
                     }
                     WindowEvent::DragDrop(event) => {

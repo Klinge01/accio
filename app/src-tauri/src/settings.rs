@@ -1,4 +1,4 @@
-use crate::{diagnostics, panel, state::AppState, tray};
+use crate::{diagnostics, state::AppState, tray, voice};
 use accio_core::{
     config::Config,
     llm::{AnswerProvider, Groq, Provider},
@@ -13,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
 };
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 use tauri_plugin_opener::OpenerExt;
 use tokio_util::sync::CancellationToken;
 
@@ -31,6 +31,9 @@ pub struct Preferences {
     pub panel_height: u32,
     pub reset_minutes: u32,
     pub default_profile: Option<i64>,
+    pub voice_locale: String,
+    pub voice_read_answers: bool,
+    pub voice_mlx: bool,
 }
 
 impl Default for Preferences {
@@ -47,6 +50,9 @@ impl Default for Preferences {
             panel_height: 620,
             reset_minutes: 10,
             default_profile: None,
+            voice_locale: "en-US".into(),
+            voice_read_answers: true,
+            voice_mlx: true,
         }
     }
 }
@@ -148,14 +154,9 @@ pub fn show(app: &AppHandle) -> Result<()> {
 pub fn register_shortcut(app: &AppHandle, shortcut: Shortcut) -> Result<()> {
     app.global_shortcut()
         .on_shortcut(shortcut, |app, _, event| {
-            if event.state == ShortcutState::Pressed {
-                let app = app.clone();
-                let _ = app.clone().run_on_main_thread(move || {
-                    if let Err(error) = panel::toggle(&app) {
-                        eprintln!("toggling chat panel: {error}");
-                    }
-                });
-            }
+            let key = event.state;
+            let app = app.clone();
+            let _ = app.clone().run_on_main_thread(move || voice::shortcut(&app, key));
         })?;
     Ok(())
 }
@@ -200,6 +201,7 @@ pub fn panel_options(state: State<'_, AppState>) -> Result<Value, String> {
         accio_core::store::Scope::Notes => None,
     };
     Ok(json!({
+        "voice_read_answers": prefs.voice_read_answers, "voice_locale": prefs.voice_locale, "shortcut": prefs.shortcut,
         "active": sources.iter().filter(|source| source.enabled).count(),
         "total": sources.len(), "reset_minutes": prefs.reset_minutes,
         "profiles": state.engine.store().profiles().map_err(message)?.iter().map(|p| json!({"id": p.id, "name": p.name})).collect::<Vec<_>>(),
@@ -250,6 +252,7 @@ pub enum PreferenceChange {
     Shortcut {
         value: String,
     },
+    Voice { locale: String, read_answers: bool, mlx: bool },
     DefaultProfile {
         id: Option<i64>,
     },
@@ -350,6 +353,12 @@ pub fn change_preference(
                     }
                     updated.shortcut = value;
                 }
+            }
+            PreferenceChange::Voice { locale, read_answers, mlx } => {
+                ensure!(matches!(locale.as_str(), "en-US" | "en-GB" | "de-DE"), "unsupported speech language");
+                updated.voice_locale = locale;
+                updated.voice_read_answers = read_answers;
+                updated.voice_mlx = mlx;
             }
             PreferenceChange::DefaultProfile { id } => {
                 ensure!(

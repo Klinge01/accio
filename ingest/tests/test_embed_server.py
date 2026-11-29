@@ -73,21 +73,61 @@ def test_translate_not_ready_returns_null():
     assert json.loads(out.getvalue()) == {"id": 7, "text": None}
 
 
-def test_translator_waits_for_nothing_while_loading():
+def test_translator_loads_each_direction_once_on_demand():
     from accio_ingest.translate import Translator
 
-    import threading
+    loaded = []
 
-    release = threading.Event()
-
-    def slow_load(pair):
-        release.wait(5)
+    def load(pair):
+        loaded.append(pair)
         return lambda text: f"{pair}:{text}"
 
-    translator = Translator(slow_load)
-    assert translator("hello", "de") is None  # still loading: skip, never block a query
-    release.set()
-    translator.ready.wait(5)
-    assert translator("hello", "de") == "en-de:hello"
-    assert translator("hallo", "en") == "de-en:hallo"
+    translator = Translator(load)
     assert translator("x", "fr") is None
+    assert loaded == []
+    assert translator("hello", "de") == "en-de:hello"
+    assert translator("again", "de") == "en-de:again"
+    assert loaded == ["en-de"]
+    assert translator("hallo", "en") == "de-en:hallo"
+    assert loaded == ["en-de", "de-en"]
+
+
+def test_translation_only_does_not_load_embedding_model(monkeypatch):
+    def unexpected_load():
+        pytest.fail("translation should not load the embedding model")
+
+    monkeypatch.setattr("accio_ingest.embed_server.load_embedder", unexpected_load)
+    out = io.StringIO()
+    request = {"id": 8, "translate": "hello", "to": "de"}
+    serve_embeddings(io.StringIO(json.dumps(request) + "\n"), out, translate=lambda text, to: "hallo")
+    assert json.loads(out.getvalue()) == {"id": 8, "text": "hallo"}
+
+
+def test_idle_release_reloads_models_and_clears_gpu_cache(monkeypatch):
+    import sys
+    from types import ModuleType
+
+    events = []
+
+    def load():
+        events.append("load")
+        return fake_embed
+
+    mlx = ModuleType("mlx")
+    mlx.core = ModuleType("mlx.core")
+    mlx.core.clear_cache = lambda: events.append("clear")
+    monkeypatch.setitem(sys.modules, "mlx", mlx)
+    monkeypatch.setitem(sys.modules, "mlx.core", mlx.core)
+    monkeypatch.setattr("accio_ingest.embed_server.load_embedder", load)
+
+    events_out = io.StringIO()
+    requests = [
+        {"id": 1, "texts": ["hello"]},
+        {"id": 2, "release": True},
+        {"id": 3, "texts": ["hello"]},
+    ]
+    serve_embeddings(io.StringIO("".join(json.dumps(r) + "\n" for r in requests)), events_out)
+    first, released, last = [json.loads(line) for line in events_out.getvalue().splitlines()]
+    assert released == {"id": 2, "released": True}
+    assert first["f32le"] == last["f32le"]
+    assert events == ["load", "clear", "load"]

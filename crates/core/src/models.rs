@@ -7,7 +7,7 @@ use std::{
     process::{Child, ChildStdin, Command, Stdio},
     sync::{Mutex, mpsc},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub trait EmbedModel: Send + Sync {
@@ -47,8 +47,9 @@ const STARTUP_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// EmbeddingGemma on the Apple GPU (MLX), served by the resident helper process
 /// `accio-ingest embed-server`. Protocol: one JSON line per request
 /// `{"id", "texts"}` and per response `{"id", "n", "dim", "f32le"}` (base64
-/// little-endian f32, row-major) or `{"id", "error"}`. A helper that dies or
-/// stops answering is killed and respawned once per request.
+/// little-endian f32, row-major) or `{"id", "error"}`. The optional `release`
+/// request drops model state and returns `{"id", "released": true}`. A helper
+/// that dies or stops answering is killed and respawned once per request.
 pub struct SidecarEmbedder {
     cmd: Vec<String>,
     sidecar: Mutex<(Option<Sidecar>, u64)>,
@@ -58,6 +59,9 @@ struct Sidecar {
     child: Child,
     stdin: ChildStdin,
     lines: mpsc::Receiver<String>,
+    last_used: Option<Instant>,
+    models_released: bool,
+    embedded: bool,
 }
 
 #[derive(Deserialize)]
@@ -72,6 +76,8 @@ struct Response {
     #[serde(default)]
     text: Option<String>,
     error: Option<String>,
+    #[serde(default)]
+    released: bool,
 }
 
 impl Sidecar {
@@ -94,7 +100,14 @@ impl Sidecar {
                 }
             }
         });
-        Ok(Self { child, stdin, lines })
+        Ok(Self {
+            child,
+            stdin,
+            lines,
+            last_used: None,
+            models_released: false,
+            embedded: false,
+        })
     }
 
     /// Outer error: transport failure (helper dead or silent). Inner: model error.
@@ -152,29 +165,60 @@ fn decode(response: &Response, expected: usize) -> Result<Vec<Vec<f32>>> {
 }
 
 impl SidecarEmbedder {
+    /// Creates an embedder without launching the helper until the first request.
+    pub fn lazy(cmd: Vec<String>) -> Self {
+        Self { cmd, sidecar: Mutex::new((None, 0)) }
+    }
+
     /// Starts the helper and waits until the model answers.
     pub fn start(cmd: Vec<String>) -> Result<Self> {
-        let embedder = Self { cmd, sidecar: Mutex::new((None, 0)) };
-        embedder
-            .embed_with_timeout(vec!["warm up".into()], STARTUP_TIMEOUT)
-            .context("starting the embedding model")?;
+        let embedder = Self::lazy(cmd);
+        embedder.embed(vec!["warm up".into()]).context("starting the embedding model")?;
         Ok(embedder)
     }
 
-    fn embed(&self, texts: Vec<String>) -> Result<Vec<Vec<f32>>> {
-        self.embed_with_timeout(texts, TIMEOUT)
+    /// Releases idle models first, then stops the runtime after a longer idle period.
+    pub fn unload_if_idle(&self, release_after: Duration, stop_after: Duration) {
+        let Ok(mut guard) = self.sidecar.try_lock() else {
+            return;
+        };
+        let (sidecar, next_id) = &mut *guard;
+        let Some(helper) = sidecar.as_mut() else {
+            return;
+        };
+        let Some(idle_for) = helper.last_used.map(|used| used.elapsed()) else {
+            return;
+        };
+        if idle_for >= stop_after {
+            *sidecar = None;
+            return;
+        }
+        if helper.models_released || idle_for < release_after {
+            return;
+        }
+        *next_id += 1;
+        let request = serde_json::json!({ "release": true });
+        let result = helper.call(*next_id, request, Duration::from_secs(15));
+        if matches!(result, Ok(Ok(response)) if response.released) {
+            helper.models_released = true;
+            helper.embedded = false;
+        } else {
+            // Older or custom helpers can still free memory by exiting.
+            *sidecar = None;
+        }
     }
 
-    fn embed_with_timeout(&self, texts: Vec<String>, timeout: Duration) -> Result<Vec<Vec<f32>>> {
+    fn embed(&self, texts: Vec<String>) -> Result<Vec<Vec<f32>>> {
         if texts.is_empty() {
             return Ok(Vec::new());
         }
-        let response = self.request(serde_json::json!({ "texts": texts }), timeout)?;
+        let response = self.request(serde_json::json!({ "texts": texts }))?;
         decode(&response, texts.len())
     }
 
     /// One request to the helper, respawning it once if it died or went silent.
-    fn request(&self, request: serde_json::Value, timeout: Duration) -> Result<Response> {
+    fn request(&self, request: serde_json::Value) -> Result<Response> {
+        let is_embedding = request.get("texts").is_some();
         let mut guard = self.sidecar.lock().unwrap();
         let (sidecar, next_id) = &mut *guard;
         let mut last_error = None;
@@ -183,8 +227,23 @@ impl SidecarEmbedder {
                 *sidecar = Some(Sidecar::spawn(&self.cmd)?);
             }
             *next_id += 1;
-            match sidecar.as_mut().unwrap().call(*next_id, request.clone(), timeout) {
-                Ok(Ok(response)) => return Ok(response),
+            let helper = sidecar.as_mut().unwrap();
+            let loading = helper.last_used.is_none()
+                || helper.models_released
+                || (is_embedding && !helper.embedded);
+            let timeout = if loading {
+                STARTUP_TIMEOUT
+            } else {
+                TIMEOUT
+            };
+            let result = helper.call(*next_id, request.clone(), timeout);
+            helper.last_used = Some(Instant::now());
+            helper.models_released = false;
+            match result {
+                Ok(Ok(response)) => {
+                    helper.embedded |= is_embedding;
+                    return Ok(response);
+                }
                 Ok(Err(model_error)) => bail!("embedding failed: {model_error}"),
                 Err(transport) => {
                     *sidecar = None; // kill; respawn on the next attempt
@@ -224,7 +283,7 @@ impl EmbedModel for SidecarEmbedder {
 
     fn translate(&self, text: &str, to: Lang) -> Result<Option<String>> {
         let request = serde_json::json!({ "translate": text, "to": to.code() });
-        Ok(self.request(request, TIMEOUT)?.text.filter(|text| !text.trim().is_empty()))
+        Ok(self.request(request)?.text.filter(|text| !text.trim().is_empty()))
     }
 
     fn embed_docs(&self, docs: &[(&str, &str)]) -> Result<Vec<Vec<f32>>> {
@@ -243,6 +302,39 @@ mod tests {
     fn fake(mode: &str) -> Vec<String> {
         let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fake_embed_server.py");
         vec!["python3".into(), script.into(), mode.into()]
+    }
+
+    #[test]
+    fn lazy_helper_reuses_runtime_after_releasing_models() -> Result<()> {
+        let embedder = SidecarEmbedder::lazy(fake("ok"));
+        assert!(embedder.process_id().is_none());
+        let before = embedder.embed_query("q")?;
+        let pid = embedder.process_id().unwrap();
+        embedder.unload_if_idle(Duration::MAX, Duration::MAX);
+        assert!(embedder.sidecar.lock().unwrap().0.as_ref().unwrap().embedded);
+        embedder.unload_if_idle(Duration::ZERO, Duration::MAX);
+        assert!(!embedder.sidecar.lock().unwrap().0.as_ref().unwrap().embedded);
+        assert_eq!(embedder.embed_query("q")?, before);
+        assert_eq!(embedder.process_id(), Some(pid));
+        Ok(())
+    }
+
+    #[test]
+    fn longer_idle_stops_released_helper_and_next_query_restarts_it() -> Result<()> {
+        let embedder = SidecarEmbedder::lazy(fake("ok"));
+        let expected = embedder.embed_query("q")?;
+        let pid = embedder.process_id();
+        embedder.unload_if_idle(Duration::ZERO, Duration::MAX);
+        assert_eq!(embedder.process_id(), pid);
+
+        // Simulate crossing the longer deadline without another model request.
+        let idle_limit = Duration::from_secs(1);
+        embedder.sidecar.lock().unwrap().0.as_mut().unwrap().last_used =
+            Some(Instant::now() - idle_limit);
+        embedder.unload_if_idle(Duration::ZERO, idle_limit);
+        assert!(embedder.process_id().is_none());
+        assert_eq!(embedder.embed_query("q")?, expected);
+        Ok(())
     }
 
     #[test]
@@ -271,7 +363,7 @@ mod tests {
 
     #[test]
     fn sidecar_model_error_is_reported() {
-        let embedder = SidecarEmbedder { cmd: fake("error"), sidecar: Mutex::new((None, 0)) };
+        let embedder = SidecarEmbedder::lazy(fake("error"));
         let error = embedder.embed_query("q").unwrap_err().to_string();
         assert_eq!(error, "embedding failed: boom");
     }

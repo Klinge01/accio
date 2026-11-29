@@ -1,4 +1,4 @@
-use crate::{panel, state::AppState};
+use crate::{panel, state::AppState, voice};
 use accio_core::{
     code::repo_name,
     llm::AnswerProvider,
@@ -13,14 +13,25 @@ use tauri_plugin_opener::OpenerExt;
 use tokio_util::sync::CancellationToken;
 
 #[tauri::command]
-pub fn prefetch(query: String, history: Vec<Turn>, state: State<'_, AppState>) {
+pub fn prefetch(query: String, history: Vec<Turn>, spoken: Option<bool>, state: State<'_, AppState>) {
+    let query = retrieval_text(&query, spoken);
     let preferences = state.preferences.lock().unwrap();
-    if preferences.prefetch && !query.trim().is_empty() {
+    if preferences.prefetch && !query.is_empty() {
         let history = recent(&history, preferences.memory);
         state
             .engine
-            .prefetch(retrieval_query(query.trim(), history));
+            .prefetch(retrieval_query(query, history));
     }
+}
+
+// Dictation often adds terminal punctuation only at finalization.
+fn retrieval_text(query: &str, spoken: Option<bool>) -> &str {
+    let trimmed = query.trim();
+    if spoken == Some(true) {
+        let normalized = trimmed.trim_end_matches(['.', '!', '?', '。', '！', '？']).trim_end();
+        if !normalized.is_empty() { return normalized; }
+    }
+    trimmed
 }
 
 #[tauri::command]
@@ -29,6 +40,7 @@ pub async fn ask(
     history: Vec<Turn>,
     request_id: Option<u64>,
     carry: Option<Vec<i64>>,
+    spoken: Option<bool>,
     state: State<'_, AppState>,
     window: WebviewWindow,
 ) -> Result<(), String> {
@@ -38,6 +50,7 @@ pub async fn ask(
     if query.is_empty() {
         return Err("enter a question".into());
     }
+    let answer_locale = voice::answer_locale(query, spoken == Some(true), &preferences.voice_locale);
     let request_id = request_id.unwrap_or(0);
     let token = CancellationToken::new();
     {
@@ -66,7 +79,7 @@ pub async fn ask(
             }
             Scope::Notes => None,
         };
-        let search = retrieval_query(query, history);
+        let search = retrieval_query(retrieval_text(query, spoken), history);
         let started = Instant::now();
         let carry = if preferences.memory == 0 {
             Vec::new()
@@ -91,15 +104,23 @@ pub async fn ask(
             "answer://meta",
             json!({
                 "provider": provider.label(),
+                "answer_locale": answer_locale,
                 "hits": hits, "retrieval_ms": started.elapsed().as_secs_f32() * 1000.0,
             }),
         );
-        let messages = match &repo {
+        let mut messages = match &repo {
             Some(source) => {
                 build_code_messages(&repo_name(source), &source.path, query, &context, history)
             }
             None => build_messages(query, &context, history),
         };
+        if let Some(locale) = answer_locale {
+            let language = if locale == "de-DE" { "German" } else { "English" };
+            let instruction = format!(
+                "Write this reply in {language}, the language selected for the latest user question. Follow this requirement even when the conversation history or excerpts use a different language. Keep required literal citation and status markers unchanged.\n\n"
+            );
+            messages[0].content.insert_str(0, &instruction);
+        }
         if token.is_cancelled() {
             return Ok(());
         }
@@ -229,7 +250,11 @@ pub fn open_citation(
 
 #[tauri::command]
 pub fn hide_panel(window: WebviewWindow) -> Result<(), String> {
-    panel::hide(&window).map_err(|error| error.to_string())
+    window.clone().run_on_main_thread(move || {
+        if let Err(error) = panel::hide(&window) {
+            eprintln!("hiding chat panel: {error}");
+        }
+    }).map_err(|error| error.to_string())
 }
 
 fn recent(history: &[Turn], memory: usize) -> &[Turn] {

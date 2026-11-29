@@ -13,6 +13,9 @@ const providers = {
 type Provider = keyof typeof providers;
 
 interface Preferences {
+  voice_locale: string;
+  voice_read_answers: boolean;
+  voice_mlx: boolean;
   provider: Provider;
   models: Record<string, string>;
   min_similarity: number;
@@ -52,7 +55,7 @@ interface Snapshot {
   launch_status: number;
 }
 
-const sections = ["Model", "Sources", "Profiles", "Search", "Shortcut & panel", "Privacy", "Data"] as const;
+const sections = ["Model", "Sources", "Profiles", "Search", "Shortcut & panel", "Voice", "Privacy", "Data"] as const;
 type Section = typeof sections[number];
 
 const nav = document.querySelector("nav")!;
@@ -169,6 +172,7 @@ function render(section = current, clearStatus = true) {
     case "Sources": renderSources(); break;
     case "Profiles": renderProfiles(); break;
     case "Search": renderSearch(); break;
+    case "Voice": renderVoice(); break;
     case "Shortcut & panel": renderPanel(); break;
     case "Privacy": renderPrivacy(); break;
     case "Data": renderData(); break;
@@ -518,6 +522,25 @@ function renderSearch() {
       prefetch = value;
       try { await save(); } catch (error) { prefetch = !value; throw error; }
     }));
+}
+
+function renderVoice() {
+  const prefs = snapshot.preferences;
+  const language = select(prefs.voice_locale, [
+    ["en-US", "English (US)"], ["en-GB", "English (UK)"], ["de-DE", "Deutsch (Deutschland)"],
+  ]);
+  let readAnswers = prefs.voice_read_answers;
+  let mlx = prefs.voice_mlx;
+  const save = () => update({ kind: "voice", locale: language.value, read_answers: readAnswers, mlx });
+  language.onchange = () => void save().catch(fail);
+  content.append(field("Preferred speech language", language), checkbox("Read answers to voice questions", readAnswers, async (value) => {
+    readAnswers = value;
+    try { await save(); } catch (error) { readAnswers = !value; throw error; }
+  }), checkbox("Use local MLX speech models", mlx, async (value) => {
+    mlx = value;
+    try { await save(); } catch (error) { mlx = !value; throw error; }
+  }), hint("Replies follow the question’s language. This preference sets Apple dictation and the fallback for ambiguous speech."), hint("MLX models download once on first use."), hint("Speech recognition and playback run on your Mac. Submitted text uses your selected answer provider."),
+  hint(`Hold ${prefs.shortcut} to dictate, or use Conversation mode in the chat panel.`));
 }
 
 function renderPanel() {

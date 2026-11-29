@@ -71,6 +71,10 @@ fn command(override_cmd: Option<String>, subcommand: &str) -> Vec<String> {
     command
 }
 
+pub fn voice_command() -> Vec<String> {
+    command(env::var("ACCIO_VOICE_CMD").ok(), "voice-server")
+}
+
 /// Where uv keeps the helpers' Python environment for a packaged app: outside the
 /// read-only bundle, and kept across app updates.
 pub fn bundled_python_env() -> Option<PathBuf> {

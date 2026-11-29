@@ -19,6 +19,9 @@ for line in sys.stdin:
     if mode == "crash-second" and count == 2 and not os.path.exists(marker):
         open(marker, "w").close()
         sys.exit(1)
+    if request.get("release"):
+        print(json.dumps({"id": request["id"], "released": True}), flush=True)
+        continue
     if "translate" in request:
         print(json.dumps({"id": request["id"], "text": f"{request['to']}:{request['translate']}"}), flush=True)
         continue

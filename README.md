@@ -15,7 +15,7 @@ It is built for one thing: the shortest possible time from question to first wor
          → answer with [7] linking to the note it came from
 ```
 
-## How fast
+## How fast with models loaded
 
 Measured on a MacBook with an M4 and 32 GB, on a real index of 19,129 chunks
 (445 files: Markdown, PDFs, Office files, images):
@@ -26,7 +26,6 @@ Measured on a MacBook with an M4 and 32 GB, on a real index of 19,129 chunks
 | Vector + keyword search, fusion | < 10 ms |
 | Retrieval while you type | usually done before you press Return |
 | First token from Groq (`openai/gpt-oss-20b`) | ~260–600 ms |
-| Memory (app + embedding helper) | ~1.2 GB |
 
 ## How it works
 
@@ -44,7 +43,10 @@ question ──► + German/English translation (local, CPU) ──► embed bot
 ```
 
 - **One resident Rust process** (Tauri) owns the index, search and the Groq client.
-- **One resident Python helper** serves embeddings from the Apple GPU (MLX).
+- **The Python model helper** starts on demand. After about five minutes without
+  embedding or translation work, it releases the model weights and GPU cache while
+  keeping the Python runtime available. After 30 minutes without model work, it exits
+  and the next notes search starts it again.
 - A **parser worker** runs only while a folder is being ingested.
 - **Retrieval while typing:** the search runs 150 ms after your last keystroke, so it is
   usually finished when you press Return.
@@ -186,6 +188,12 @@ which overrides it):
 
 On Groq's free tier (8,000 tokens per minute) a question with notes costs about 2,400 tokens,
 so expect roughly three such questions per minute.
+
+## Voice chat
+
+Hold the panel shortcut (Option–Space by default), speak, then release to send. You can also click the microphone to start and stop dictation, or turn on **Conversation mode** for hands-free turns. In **Settings → Voice**, choose the speech language and whether to read answers aloud.
+
+Accio uses local MLX speech models by default. Setup downloads the selected models once. English playback uses Kokoro, and German playback uses Qwen3-TTS. Turn off **Use local MLX speech models** in **Settings → Voice** to use macOS speech and its installed Dictation languages and voices. Microphone audio stays on the Mac. Submitted transcripts use your configured answer provider.
 
 ## Development
 
