@@ -6,7 +6,7 @@ most interesting.
 
 ## Setup
 
-See [Build and install](README.md#build-and-install). For development you don't need to
+See [Build from source](README.md#build-from-source). For development you don't need to
 bundle the app:
 
 ```bash
@@ -17,11 +17,12 @@ cd app/src-tauri && cargo tauri dev
 
 ## Before you open a pull request
 
-All three suites must pass:
+All four suites must pass:
 
 ```bash
 (cd ingest && uv run pytest -q)
 cargo test -p accio-core --features testutil
+cargo test -p accio
 (cd app/ui && npx vitest run && npx tsc --noEmit)
 ```
 

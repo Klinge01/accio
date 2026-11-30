@@ -6,6 +6,17 @@ command. **Accio Notes** searches your Obsidian vaults, PDFs, Office files and i
 then streams an answer with clickable sources. **Accio Code** opens chat for an indexed
 repository. Coding agents can search repositories through Accio's MCP tool.
 
+It also covers the small tools that usually come as separate apps:
+
+- [clipboard history](#clipboard-history), [snippets](#snippets) and
+  [quicklinks](#quicklinks) in the launcher;
+- [hotkeys](#hotkeys) for apps, folders, files and Accio commands;
+- [window management](#move-windows) with Rectangle's shortcuts;
+- [dictation into any app](#dictate-into-any-app), with a speech model on your Mac;
+- [voice chat](#voice-chat) with your notes.
+
+Each of these is a switch in Settings. What you leave off costs nothing.
+
 ## How fast with models loaded
 
 Measured on a MacBook with an M4 and 32 GB, on a real index of 19,129 chunks
@@ -58,9 +69,13 @@ Design and decisions: [docs/superpowers/specs/2026-11-25-accio-design.md](docs/s
 |---|---|---|
 | Groq | your question, the conversation, and up to 8 note excerpts | every question |
 | Hugging Face | nothing of yours; model downloads only (embedding, translation) | first use |
+| Groq | what you dictated, as text, and your vocabulary list | each dictation, when cleanup is on |
+| Groq | the recording of a dictation | only if you choose Groq Whisper for speech recognition |
+| The site a quicklink points to | what you typed after its keyword | when you open that quicklink |
 
 Parsing, OCR, embeddings, search and the index stay on your Mac
-(`~/Library/Application Support/accio/`). If some sources must never reach a cloud model,
+(`~/Library/Application Support/accio/`). So do the clipboard history, snippets, typed
+keywords, dictation history and everything about your windows. If some sources must never reach a cloud model,
 see the roadmap item on sensitive sources.
 
 ## Requirements
@@ -82,6 +97,10 @@ see the roadmap item on sensitive sources.
    ```
 
 3. Open Accio. Paste your Groq key under Settings → Model (it is stored in the Keychain).
+
+macOS asks for two permissions when a feature first needs them: the microphone for voice
+and dictation, and [Accessibility](#accessibility-permission) for pasting, the dictation
+key, typed snippet keywords and moving windows.
 
 The first start sets up Accio's Python environment and downloads the models (1–2 GB in
 total, a few minutes), so the menu-bar icon takes a while to appear. Later starts take a
@@ -107,13 +126,19 @@ checkout and reads a `.env` there (see `.env.example`).
 ## Use the launcher
 
 Press **⌥Space** to open Accio. Use **↑/↓** to select, **Return** to open, and **Esc** to
-go back or close the launcher. **⌘,** opens Settings.
+go back or close the launcher. **⌘K** lists everything else you can do with the selected
+result. **⌘,** opens Settings.
 
 | Type | Action |
 |---|---|
 | `good` or `/good` | Find and open installed apps |
 | `#quarterly report` | Find a file or folder by filename |
 | `(72 + 18) / 3` or `15% of 60` | Calculate locally. Return copies the result |
+| `gh tauri` | Open a quicklink: here, a GitHub search for "tauri" |
+| `Clipboard History` | Find text you copied earlier. Return pastes it where you were typing |
+| `Snippets`, or a snippet's name | Paste a saved piece of text |
+| `Dictation History` | Paste something you dictated earlier, cleaned up or as heard |
+| `Left Half`, `Maximize`, … | Move the window you came from. See [Move windows](#move-windows) |
 | `Kill Process` | Find a process by name or PID and confirm to force quit it |
 | `Accio Notes` or `@notes` | Ask your notes |
 | `Accio Code` or `@code` | Choose an indexed repository and ask about its code |
@@ -128,12 +153,76 @@ sources or ingesting file contents.
 After you open a result, Accio remembers the choice locally for the same search. For
 example, open Goodnotes from the results for `good` and it appears first the next time.
 
-### App hotkeys
+### Actions
 
-In **Settings → Shortcut & panel → App hotkeys**, choose an application, enter a
-shortcut such as `F1`, and save it. The shortcut launches the app if needed.
-For a running app it asks macOS to focus the most recently active window.
-Press it while the app is frontmost to hide it. Press it again to bring it back.
+**⌘K** opens the actions for the selected result. Each also has its own shortcut, which
+works without opening the menu.
+
+| Result | Actions |
+|---|---|
+| App or file | Show in Finder (**⌘Return**), copy path (**⌘⇧C**), quit the app, copy the filename |
+| Copied text | Copy (**⌘Return**), pin (**⌘P**), save as snippet (**⌘S**), delete (**⌃X**) |
+| Dictation | Copy (**⌘Return**), paste as heard (**⌘⇧Return**), save as snippet (**⌘S**), delete (**⌃X**) |
+| Snippet or quicklink | Copy (**⌘Return**), edit in Settings |
+| Calculation | Paste the result (**⌘Return**) |
+
+### Clipboard history
+
+Turn on **Clipboard history** in **Settings → Launcher**. Accio then keeps the last 200
+pieces of text you copy, in its data folder on this Mac. Pinned items stay until you
+unpin them. Items that password managers mark as secret are not recorded, and neither is
+text over 64 KB. Images and files are not kept. Turning the setting off deletes the
+history.
+
+### Snippets
+
+Add snippets in **Settings → Snippets**. Find one by name in the launcher and press
+Return to paste it. `{date}`, `{time}` and `{clipboard}` in a snippet are filled in as it
+is pasted.
+
+With **Expand keywords as you type** on, typing a snippet's keyword in any app replaces
+it with the text. For this Accio watches key presses. It keeps the last 33 typed
+characters in memory to recognise a keyword, and stores or sends nothing. Give keywords
+a leading symbol, such as `;sig`, so ordinary words do not trigger them.
+
+### Quicklinks
+
+A quicklink is a keyword and an address. Type the keyword and what to look for, such as
+`gh tauri`, and press Return. `{query}` in the address is replaced by what you typed.
+Edit the list in **Settings → Quicklinks**; it starts with Google (`g`), GitHub (`gh`),
+YouTube (`yt`), Wikipedia (`w`) and Maps (`maps`).
+
+### Accessibility permission
+
+Four things work only when Accio is listed under **System Settings → Privacy & Security
+→ Accessibility**, because macOS lets no other app press keys, watch keys or move
+windows:
+
+- pasting for you (clipboard history, snippets, dictation). Without the permission Accio
+  copies the text and you press ⌘V;
+- a single key as the dictation key, such as Right Option;
+- expanding snippet keywords as you type;
+- moving windows.
+
+macOS ties the permission to the app's signature. The downloaded app and a plain local
+build are ad-hoc signed, so after every update macOS treats Accio as a new app: remove
+the old Accio entry from the list and add the new one. If you build Accio yourself, run
+`scripts/setup-signing.sh` once to avoid that. It creates a self-signed certificate in
+your login keychain, `scripts/package-macos.sh` signs with it from then on, and the
+permissions carry over from build to build.
+
+### Hotkeys
+
+In **Settings → Shortcut & panel → Hotkeys**, choose an application, a folder, a file
+or an Accio command, press a shortcut such as `F1` or `⌥⌘D`, and save it.
+
+- **Application:** launches the app if needed. For a running app it asks macOS to focus
+  the most recently active window. Press it while the app is frontmost to hide it, and
+  again to bring it back.
+- **Folder or file:** opens the folder in Finder, or the file in its application.
+- **Accio command:** opens the panel on that command, such as Clipboard History.
+  Pressing it again closes the panel.
+
 If the top row sends media controls, hold Fn or enable standard function keys
 in macOS Keyboard settings.
 
@@ -143,6 +232,65 @@ Open **Kill Process** and type a name or PID. Press Return on a process to revie
 the selection, then Return again to force quit it. Escape cancels the confirmation.
 The command shows processes owned by your user and checks the selected process
 again before sending the signal.
+
+## Move windows
+
+Accio moves the window you are working in from the keyboard, with the shortcuts
+[Rectangle](https://rectangleapp.com) uses:
+
+| Shortcut | Window goes to |
+| --- | --- |
+| ⌃⌥← ⌃⌥→ ⌃⌥↑ ⌃⌥↓ | the left, right, top or bottom half |
+| ⌃⌥U ⌃⌥I ⌃⌥J ⌃⌥K | a quarter |
+| ⌃⌥D ⌃⌥F ⌃⌥G | the first, centre or last third |
+| ⌃⌥E ⌃⌥T | the first or last two thirds |
+| ⌃⌥↩ ⌃⌥⇧↑ ⌃⌥C | the whole display, its full height, its centre |
+| ⌃⌥⌘→ ⌃⌥⌘← | the next or previous display |
+| ⌃⌥⌫ | where it was before Accio moved it |
+
+Halves combine while you keep ⌃⌥ down: ⌃⌥← and then ↓ gives the bottom-left quarter, and →
+after that the bottom-right one. Pressing the same half again steps through half, two
+thirds and one third of the display.
+
+Change or clear the shortcuts under **Settings → Windows**. The actions are also in the
+panel: type "left half". Moving windows needs the Accessibility permission. Quit other
+window tools that use the same shortcuts, or both will act on each press.
+
+## Dictate into any app
+
+Hold **⌃⌥Space** in any app, speak, and release. Accio pastes what you said where the
+cursor is. A short tap keeps listening until you press the shortcut again, and **Esc**
+cancels. A black tab below the notch, at the top of the screen, shows what Accio is doing.
+
+The dictation key can also be one key held on its own: **Right Option**, **Right Command**
+or **Fn**. Such a key dictates only when nothing else is pressed with it, so Option-L still
+types as usual, and it needs the Accessibility permission.
+
+Everything is under **Settings → Voice → Dictation into other apps**:
+
+- **Speech recognition:** the model on this Mac by default, so the audio stays here and
+  dictation works offline. Groq Whisper is faster on long dictation (about 0.6 s instead of
+  1.5 s for half a minute of speech) and uploads the recording. If Groq cannot be reached,
+  the local model takes over.
+- **Clean up what I said:** removes filler words and false starts and fixes punctuation,
+  without answering or rewriting what you dictated. It runs on Groq when you have a Groq
+  key, otherwise on your answer provider. If it fails or takes more than 8 seconds, Accio
+  pastes the words as heard.
+- **Vocabulary:** names and terms to spell exactly. Cleanup gets the list, and so does
+  Groq Whisper.
+- **Written language:** speak one language and paste another.
+- **Cleanup instructions:** replace the built-in instructions with your own.
+
+Dictation is audio and text only. Accio takes no screenshots and reads nothing from the
+screen, the window title or the app you dictate into, so nothing of that can reach a
+model. It needs the microphone and, to paste, the Accessibility permission.
+
+The last 30 dictations are kept as text on this Mac. **Paste Last Dictation** pastes the
+newest again, and **Dictation History** lists them; both can have a hotkey. No audio is
+stored.
+
+The cleanup instructions are adapted from [FreeFlow](https://github.com/zachlatta/freeflow)
+(MIT).
 
 ## Ask your notes
 
@@ -230,6 +378,7 @@ Accio uses local MLX speech models by default. Setup downloads the selected mode
 ```bash
 (cd ingest && uv run pytest -q)                     # parsers, OCR, embed helper protocol
 cargo test -p accio-core --features testutil        # store, search, ingestion, prompt, Groq client
+cargo test -p accio                                 # the app: launcher, dictation, windows, settings
 (cd app/ui && npx vitest run && npx tsc --noEmit)   # panel rendering and chat state
 ```
 
@@ -241,20 +390,19 @@ cargo run -p accio-core --release --example ingest_source -- <folder> [--force]
 cargo run -p accio-core --release --bin eval -- eval/questions.jsonl   # recall@8 and latency
 ```
 
-Layout: `crates/core` (Rust engine), `app/src-tauri` (menu bar app), `app/ui` (panel),
-`ingest` (Python parsers and embedding helper), `docs` (spec, plan, roadmap).
+Layout: `crates/core` (Rust engine), `crates/mcp` (the tool for coding agents),
+`app/src-tauri` (menu bar app; `native/` holds the small Objective-C bridges to macOS),
+`app/ui` (panel and settings), `ingest` (Python parsers and model helpers), `docs`
+(specs, plans, roadmap).
 
 ## Status
 
 Experimental, built for and tested on one Mac. It works end to end there; expect rough
 edges anywhere else.
 
-What's next: [docs/ROADMAP.md](docs/ROADMAP.md). It covers:
-- a settings window (API keys, or your local Claude Code or Codex instead of Groq);
-- turning sources on and off, with profiles;
-- dragging single files onto the menu bar icon;
-- voice;
-- sensitive sources via [inumaki](https://github.com/Klinge01/inumaki).
+What's next: [docs/ROADMAP.md](docs/ROADMAP.md). The open item there is sensitive sources
+via [inumaki](https://github.com/Klinge01/inumaki), for folders that must never reach a
+cloud model.
 
 ## The name
 

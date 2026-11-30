@@ -24,6 +24,25 @@ at first use and are governed by their own licenses:
   Qwen Research License (research and non-commercial use):
   https://huggingface.co/Qwen/Qwen2.5-VL-3B-Instruct/blob/main/LICENSE
 
+- mlx-community/parakeet-tdt-0.6b-v3, an MLX conversion of NVIDIA's
+  parakeet-tdt-0.6b-v3. Used to recognise speech on the Mac, for voice chat
+  and dictation. Licensed CC-BY-4.0 by NVIDIA:
+  https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3
+
+- mlx-community/whisper-large-v3-turbo, an MLX conversion of OpenAI's
+  whisper-large-v3-turbo. A second speech recognition model for voice chat.
+  The upstream model card lists the MIT License:
+  https://huggingface.co/openai/whisper-large-v3-turbo
+
+- mlx-community/Kokoro-82M-8bit, an MLX conversion of hexgrad/Kokoro-82M.
+  Used to read answers aloud in English. Licensed Apache-2.0:
+  https://huggingface.co/hexgrad/Kokoro-82M
+
+- mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-8bit, an MLX conversion of
+  Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice. Used to read answers aloud in German.
+  Licensed Apache-2.0:
+  https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice
+
 Name
 ----
 "Accio" is the summoning charm from J.K. Rowling's Harry Potter books, used here
@@ -36,3 +55,29 @@ Third-party software
 Accio depends on open-source Rust crates, Python packages, and npm packages,
 each under its own license, as listed in Cargo.lock, ingest/uv.lock, and
 app/ui/package-lock.json.
+
+The dictation cleanup instructions and the checks on the cleanup reply
+(crates/core/src/dictation.rs) are adapted from FreeFlow,
+https://github.com/zachlatta/freeflow:
+
+  MIT License
+
+  Copyright (c) 2026 Zach Latta
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.

@@ -249,7 +249,7 @@ Smaller items found while building and measuring; not requested yet.
 
 ## Launcher and Eco Mode
 
-**Status:** implemented on the local launcher branch.
+**Status:** done.
 
 - The hotkey opens the launcher on key-down. Holding it still starts voice capture.
   Launcher queries stay out of notes and code retrieval.
