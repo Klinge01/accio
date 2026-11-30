@@ -14,3 +14,7 @@ node_modules/
 eval/code/*.jsonl
 eval/code/runs/
 dist/
+
+# Rules for coding agents on the maintainer's machine
+CLAUDE.md
+.claude/
