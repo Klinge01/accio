@@ -68,7 +68,11 @@ fn extension(path: &Path) -> Option<String> {
     Some(path.extension()?.to_str()?.to_ascii_lowercase())
 }
 
-/// Whether a code repository indexes this file.
+/// Folders whose YAML and properties files configure the application.
+const CODE_CONFIG_FOLDERS: &[&str] = &["resources", "config", "conf", "settings"];
+
+/// Whether a code repository indexes this file. `path` is relative to the repository,
+/// so that the folders above it do not count.
 pub fn supported_code_file(path: &Path) -> bool {
     let Some(ext) = extension(path) else {
         return false;
@@ -80,11 +84,16 @@ pub fn supported_code_file(path: &Path) -> bool {
         .to_ascii_lowercase();
     match ext.as_str() {
         "md" => CODE_DOC_NAMES.iter().any(|doc| name.starts_with(doc)),
-        // Spring and similar configuration; other YAML (CI, compose) is noise.
+        // Configuration the code reads: Spring's files by name, anything in a configuration
+        // folder. Other YAML (CI, compose) is noise.
         "yml" | "yaml" | "properties" => {
             name.starts_with("application")
                 || name.starts_with("bootstrap")
-                || path.components().any(|part| part.as_os_str() == "resources")
+                || path.parent().is_some_and(|folder| {
+                    folder
+                        .components()
+                        .any(|part| CODE_CONFIG_FOLDERS.iter().any(|name| part.as_os_str() == *name))
+                })
         }
         _ => CODE_EXTS.contains(&ext.as_str()),
     }
@@ -158,6 +167,7 @@ pub fn scan(root: &Path, ignore_globs: &[String], kind: SourceKind) -> Result<Ve
     // the repository's top folder, as git does. Otherwise the ignore file of an outer
     // repository would hide the files of a checkout nested in it.
     let in_repository = root.ancestors().any(|folder| folder.join(".git").exists());
+    let top = root.clone();
     let mut builder = WalkBuilder::new(&root);
     builder
         .require_git(in_repository)
@@ -174,7 +184,8 @@ pub fn scan(root: &Path, ignore_globs: &[String], kind: SourceKind) -> Result<Ve
             bail!("{error}");
         }
         let path = entry.path();
-        if supported(path, kind) && entry.file_type().is_some_and(|kind| kind.is_file()) {
+        let within = path.strip_prefix(&top).unwrap_or(path);
+        if supported(within, kind) && entry.file_type().is_some_and(|kind| kind.is_file()) {
             let metadata = entry
                 .metadata()
                 .with_context(|| format!("stat {}", path.display()))?;
@@ -415,6 +426,9 @@ mod tests {
             ("web/src/big.js", "x".repeat(MAX_CODE_FILE_BYTES as usize + 1)),
             ("db/V1__init.sql", "x".into()),
             ("ci.yml", "x".into()),
+            ("deploy/compose.yaml", "x".into()),
+            ("config/suppliers/acme.yaml", "x".into()),
+            ("settings/defaults.yml", "x".into()),
             ("notes.pdf", "x".into()),
         ] {
             let path = root.path().join(path);
@@ -438,7 +452,9 @@ mod tests {
                 "README.md",
                 "app/src/main/java/a/Lead.java",
                 "app/src/main/resources/application.yml",
+                "config/suppliers/acme.yaml",
                 "db/V1__init.sql",
+                "settings/defaults.yml",
                 "web/src/components/Form.vue",
             ]
         );

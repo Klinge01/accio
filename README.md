@@ -309,7 +309,10 @@ it works ("which payment providers are implemented?", "wo wird der
 Warenkorb gespeichert?") and get file:line answers in a fraction of a second.
 
 - **Add:** menu bar → *Add code repository…*, pick any folder inside the repository.
-  - Indexes Java, JS/TS, Vue, Python, SQL, Spring config, and README/CONTEXT/AGENTS/CLAUDE files.
+  - Indexes Java, JS/TS, Vue, Python, SQL, and README/CONTEXT/AGENTS/CLAUDE files.
+  - Indexes YAML and properties files that configure the application: Spring's
+    `application*` and `bootstrap*`, and anything in a `config`, `conf`, `settings` or
+    `resources` folder. CI and compose files are left out.
   - Skips tests, build output, dependencies, generated files, and files over 512 KB.
   - Adjust what's included under Settings → Sources → Subfolders.
 - **How it is cut:** at code structure, not every N characters.
