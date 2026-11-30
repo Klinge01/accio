@@ -255,6 +255,18 @@ fn file_row(row: &Row<'_>) -> rusqlite::Result<FileRow> {
     })
 }
 
+/// Twice the size at which SQLite checkpoints by itself (1000 pages of 4 KiB).
+const WAL_SIZE_LIMIT: i64 = 8 * 1024 * 1024;
+
+fn empty_wal(conn: &Connection) -> Result<bool> {
+    // A truncating checkpoint waits for readers through the busy handler. Never wait:
+    // this runs at launch and at quit, and the next checkpoint gets another chance.
+    conn.busy_timeout(Duration::ZERO)?;
+    let blocked = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get::<_, i64>(0));
+    conn.busy_timeout(Duration::from_secs(5))?;
+    Ok(blocked? == 0)
+}
+
 impl Store {
     pub fn open(path: &Path, embed_model: &str, dim: usize) -> Result<Self> {
         ensure!(dim > 0, "embedding dimension must be positive");
@@ -267,6 +279,11 @@ impl Store {
         let mut conn = Connection::open(path)?;
         conn.busy_timeout(Duration::from_secs(5))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
+        // SQLite reuses a write-ahead log at whatever size it once reached. This cuts the
+        // file back each time the log starts over.
+        conn.pragma_update(None, "journal_size_limit", WAL_SIZE_LIMIT)?;
+        // Nothing reads the index yet, so the log left by the last run can be emptied.
+        empty_wal(&conn)?;
         conn.pragma_update(None, "foreign_keys", true)?;
         conn.execute_batch(include_str!("schema.sql"))?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -743,7 +760,17 @@ impl Store {
         }
     }
 
-    /// Keep FTS, citation rows and published vectors on the same WAL read transaction.
+    /// Folds the write-ahead log into the index file and empties it. Returns false when
+    /// a reader is in the way; it never waits for one.
+    pub fn checkpoint(&self) -> Result<bool> {
+        empty_wal(&self.conn.lock().unwrap())
+    }
+
+    /// The vectors in `scope` and the connection that read them, still inside its read
+    /// transaction. While that transaction stays open, FTS and citation rows read through
+    /// the connection match the vectors, whatever an ingest writes meanwhile. The caller
+    /// must end it once no ingest is running: an open read transaction keeps SQLite from
+    /// ever starting the write-ahead log over, so the log grows with every write.
     pub(crate) fn snapshot(&self, scope: Scope) -> Result<(Connection, Vec<i64>, Vec<f16>)> {
         let conn = Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         conn.busy_timeout(Duration::from_secs(5))?;

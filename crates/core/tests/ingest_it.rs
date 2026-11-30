@@ -248,6 +248,38 @@ fn query_during_ingest_uses_old_dense_and_fts_snapshot() -> Result<()> {
 }
 
 #[test]
+fn idle_search_views_let_the_write_ahead_log_be_emptied() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let id = fixture.seed()?;
+    let wal = fixture.engine.config().db_path().with_extension("sqlite-wal");
+    let emptied = || -> Result<bool> {
+        Ok(fixture.engine.store().checkpoint()? && wal.metadata()?.len() == 0)
+    };
+    // Searching reads through the view's connection but leaves no transaction open.
+    assert!(fixture.engine.retrieve("Zucker")?.hits[0].text.contains("Zucker"));
+    assert!(emptied()?);
+
+    // While an ingest runs the views hold their snapshot, and the log has to wait.
+    fs::write(fixture.root.join("slow.md"), "This parse blocks")?;
+    fixture.ingest.start(id, false);
+    while !matches!(fixture.next()?, IngestEvent::Progress { done: 0, .. }) {}
+    fixture.engine.store().set_setting("written during ingest", "1")?;
+    assert!(!fixture.engine.store().checkpoint()?);
+    fixture.ingest.cancel(id);
+    assert!(matches!(fixture.finished()?, IngestEvent::Cancelled { .. }));
+
+    // Afterwards every later write is reclaimed, also with a code view open.
+    let repo = fixture.root.with_file_name("repo");
+    fs::create_dir(&repo)?;
+    let code = fixture.engine.store().add_code_source(&repo, &[])?;
+    fixture.engine.search_source(code, "Zucker", 3)?;
+    fixture.engine.store().set_setting("written while idle", "1")?;
+    assert!(wal.metadata()?.len() > 0);
+    assert!(emptied()?);
+    Ok(())
+}
+
+#[test]
 fn overlapping_sources_and_fifo() -> Result<()> {
     let fixture = Fixture::new()?;
     let subdir = fixture.root.join("sub");

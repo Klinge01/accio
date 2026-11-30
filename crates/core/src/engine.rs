@@ -63,6 +63,29 @@ struct View {
     index: VecIndex,
 }
 
+impl View {
+    /// Holds the connection on the index as it is now, so what an ingest writes stays
+    /// out of this view's keyword results and citations until the ingest publishes.
+    fn pin(&self) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        if conn.is_autocommit() {
+            conn.execute_batch("BEGIN")?;
+            // A transaction takes its snapshot at the first read, not at BEGIN.
+            conn.query_row("SELECT count(*) FROM sqlite_schema", [], |_| Ok(()))?;
+        }
+        Ok(())
+    }
+
+    /// Lets go of the snapshot. Between ingests nothing changes under a view, and a
+    /// transaction left open would keep the write-ahead log from ever being reclaimed.
+    fn release(&self) {
+        let conn = self.conn.lock().unwrap();
+        if !conn.is_autocommit() {
+            let _ = conn.execute_batch("COMMIT");
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Cached {
     retrieval: Arc<Retrieval>,
@@ -80,6 +103,8 @@ struct State {
     generation: u64,
     pending: Option<String>,
     prefetch_running: bool,
+    /// An ingest is writing: views stay pinned to their snapshot until it ends.
+    ingesting: bool,
 }
 
 pub struct Engine {
@@ -112,7 +137,7 @@ impl Engine {
     }
 
     fn with_store(cfg: Config, store: Store, embedder: Arc<dyn EmbedModel>) -> Result<Arc<Self>> {
-        let view = Self::view(&store, embedder.dim(), Scope::Notes)?;
+        let view = Self::view(&store, embedder.dim(), Scope::Notes, false)?;
         let search = (cfg.min_similarity, cfg.max_context_chunks);
         Ok(Arc::new(Self {
             cfg,
@@ -127,19 +152,57 @@ impl Engine {
                 generation: 0,
                 pending: None,
                 prefetch_running: false,
+                ingesting: false,
             }),
             publishing: Mutex::new(()),
         }))
     }
 
-    fn view(store: &Store, dim: usize, scope: Scope) -> Result<Arc<View>> {
+    /// Reads a view of `scope`. `pinned` keeps it on that snapshot (see `View::pin`).
+    fn view(store: &Store, dim: usize, scope: Scope, pinned: bool) -> Result<Arc<View>> {
         let (conn, ids, vectors) = store.snapshot(scope)?;
-        Ok(Arc::new(View {
+        let view = View {
             scope,
             sql: store.scope_sql(scope),
             conn: Mutex::new(conn),
             index: VecIndex::build(ids, vectors, dim),
-        }))
+        };
+        if !pinned {
+            view.release();
+        }
+        Ok(Arc::new(view))
+    }
+
+    /// A view of `scope` as the index is now. Callers hold `publishing`.
+    fn current_view(&self, scope: Scope) -> Result<Arc<View>> {
+        let pinned = self.state.lock().unwrap().ingesting;
+        Self::view(&self.store, self.embedder.dim(), scope, pinned)
+    }
+
+    /// Call before an ingest writes. Searches keep answering from the index as it was,
+    /// keyword results included, until the ingest publishes with `reload_index` or
+    /// `reload_source`. Pair with `end_ingest`.
+    pub fn begin_ingest(&self) -> Result<()> {
+        let _publishing = self.publishing.lock().unwrap();
+        let views: Vec<_> = {
+            let mut state = self.state.lock().unwrap();
+            state.ingesting = true;
+            state.code_views.values().chain([&state.view]).cloned().collect()
+        };
+        views.iter().try_for_each(|view| view.pin())
+    }
+
+    /// Call when the ingest is over, however it ended.
+    pub fn end_ingest(&self) {
+        let _publishing = self.publishing.lock().unwrap();
+        let views: Vec<_> = {
+            let mut state = self.state.lock().unwrap();
+            state.ingesting = false;
+            state.code_views.values().chain([&state.view]).cloned().collect()
+        };
+        for view in views {
+            view.release();
+        }
     }
 
     pub fn store(&self) -> &Store {
@@ -160,7 +223,7 @@ impl Engine {
         {
             scope = Scope::Notes; // the repository the panel was on was removed
         }
-        let view = Self::view(&self.store, self.embedder.dim(), scope)?;
+        let view = self.current_view(scope)?;
         let mut state = self.state.lock().unwrap();
         state.scope = scope;
         state.view = view;
@@ -180,7 +243,7 @@ impl Engine {
         if self.scope() == scope {
             return Ok(());
         }
-        let view = Self::view(&self.store, self.embedder.dim(), scope)?;
+        let view = self.current_view(scope)?;
         let mut state = self.state.lock().unwrap();
         state.scope = scope;
         state.view = view;
@@ -198,7 +261,7 @@ impl Engine {
         drop(removed);
         if self.scope() == scope {
             let _publishing = self.publishing.lock().unwrap();
-            let view = Self::view(&self.store, self.embedder.dim(), scope)?;
+            let view = self.current_view(scope)?;
             let mut state = self.state.lock().unwrap();
             if state.scope == scope {
                 state.view = view;
@@ -223,7 +286,7 @@ impl Engine {
         if let Some(view) = self.state.lock().unwrap().code_views.get(&source_id) {
             return Ok(view.clone());
         }
-        let view = Self::view(&self.store, self.embedder.dim(), scope)?;
+        let view = self.current_view(scope)?;
         self.state
             .lock()
             .unwrap()

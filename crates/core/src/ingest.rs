@@ -213,7 +213,10 @@ impl IngestManager {
                 .store()
                 .set_source_status(source_id, &SourceStatus::Running, false)
         };
-        let result = start.and_then(|()| self.run(job));
+        let result = start
+            .and_then(|()| self.engine.begin_ingest())
+            .and_then(|()| self.run(job));
+        self.engine.end_ingest();
         if result.is_err() {
             // Preserve any files already committed if a job fails late.
             let _ = self.engine.reload_index();
