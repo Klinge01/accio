@@ -1,5 +1,6 @@
 pub mod code;
 pub mod config;
+pub mod dictation;
 pub mod engine;
 pub mod ingest;
 pub mod lang;

@@ -30,6 +30,7 @@ pub fn show(app: &AppHandle) -> tauri::Result<()> {
     if window.is_visible()? {
         return window.set_focus();
     }
+    crate::paste::remember_target();
     let monitor = app
         .cursor_position()
         .ok()

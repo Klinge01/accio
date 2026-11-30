@@ -26,7 +26,9 @@ it("draws a distinct glyph for each built-in result and a spark for unknown ones
   const drawn = [
     { kind: "command", action: "notes" }, { kind: "command", action: "code" },
     { kind: "command", action: "settings" }, { kind: "command", action: "kill_process" },
-    { kind: "repo" }, { kind: "calculator" }, { kind: "process" },
+    { kind: "command", action: "clipboard" }, { kind: "command", action: "snippets" },
+    { kind: "command", action: "dictations" }, { kind: "dictation" },
+    { kind: "repo" }, { kind: "calculator" }, { kind: "process" }, { kind: "quicklink" },
   ].map(icons.entryGlyph);
   expect(new Set(drawn).size).toBe(drawn.length);
   expect(drawn).not.toContain("spark");
@@ -74,6 +76,13 @@ it("fills glyph placeholders in static markup and gives every settings section a
   expect(gear.querySelector("svg")?.getAttribute("width")).toBe("14");
   expect(gear.querySelector("path")?.getAttribute("d")).not.toContain("NaN");
   expect(unknown.childElementCount).toBe(0);
-  const sections = ["Model", "Sources", "Profiles", "Launcher", "Search", "Shortcut & panel", "Voice", "Privacy", "Data"];
+  const sections = ["Model", "Sources", "Profiles", "Launcher", "Snippets", "Quicklinks", "Search", "Shortcut & panel", "Voice", "Privacy", "Data"];
   expect(new Set(sections.map(icons.sectionGlyph)).size).toBe(sections.length);
+});
+
+it("leads a clipboard item with the app it was copied in, without a path tooltip", () => {
+  const row = decorated({ kind: "clip", app: "/Applications/Notes.app" });
+  expect(row.querySelector("img")?.getAttribute("src")).toBe(icons.iconUrl("/Applications/Notes.app"));
+  expect(row.title).toBe("");
+  expect(decorated({ kind: "clip", app: null }).firstElementChild!.matches(".icon.tile")).toBe(true);
 });

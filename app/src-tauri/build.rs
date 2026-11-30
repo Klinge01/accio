@@ -12,7 +12,7 @@ fn main() {
             std::env::var("OPT_LEVEL").unwrap_or_else(|_| "0".into())
         );
         let mut objects = Vec::new();
-        for bridge in ["voice", "icon"] {
+        for bridge in ["voice", "icon", "desktop", "audio", "window", "hud"] {
             let source = format!("native/{bridge}.m");
             let object = output.join(format!("{bridge}.o"));
             let compiled = Command::new("xcrun")
@@ -47,7 +47,7 @@ fn main() {
         assert!(archived.success(), "archive the macOS bridges");
         println!("cargo:rustc-link-search=native={}", output.display());
         println!("cargo:rustc-link-lib=static=accio_native");
-        for framework in ["AppKit", "AVFoundation", "Speech", "Foundation", "NaturalLanguage"] {
+        for framework in ["AppKit", "ApplicationServices", "AVFoundation", "Speech", "Foundation", "NaturalLanguage", "QuartzCore"] {
             println!("cargo:rustc-link-lib=framework={framework}");
         }
     }

@@ -28,6 +28,7 @@
         <div id="thread"></div>
         <div id="error" role="alert" hidden></div>
       </div>
+      <div id="actions" role="menu" aria-label="Actions for the selected result" hidden></div>
       <div id="drop-overlay" hidden>Drop to ingest files or folders</div>
       <div class="voice-controls" hidden>
         <button id="voice-conversation" type="button" aria-pressed="false">Conversation mode</button>
@@ -36,9 +37,10 @@
       </div>
       <footer>
         <button id="back-to-launcher" type="button" hidden><span data-glyph="back" data-size="14"></span>Back to launcher</button>
-        <span id="launcher-shortcuts"><kbd>↑</kbd><kbd>↓</kbd> Select <kbd>↵</kbd> Open</span>
+        <span id="launcher-shortcuts"><kbd>↑</kbd><kbd>↓</kbd> Select <kbd>↵</kbd> <span id="primary-label">Open</span></span>
         <span id="timings" role="status"></span>
         <span id="scope"></span>
+        <button id="actions-button" type="button" aria-haspopup="menu" aria-expanded="false" hidden>Actions <kbd>⌘K</kbd></button>
         <button id="settings" type="button" title="Settings (Command-,)"><span data-glyph="gear" data-size="14"></span>Settings</button>
         <button id="reset" hidden type="button" title="New chat (Command-N)">New chat <kbd>⌘N</kbd></button>
       </footer>

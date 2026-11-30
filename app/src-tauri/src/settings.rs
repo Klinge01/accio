@@ -29,8 +29,11 @@ pub struct Preferences {
     pub eco_mode: bool,
     pub navigation: bool,
     pub file_search: bool,
+    pub clipboard_history: bool,
+    pub snippet_expansion: bool,
     pub shortcut: String,
-    pub app_shortcuts: Vec<crate::app_shortcuts::AppShortcut>,
+    #[serde(alias = "app_shortcuts")]
+    pub hotkeys: Vec<crate::hotkeys::Hotkey>,
     pub panel_width: u32,
     pub panel_height: u32,
     pub reset_minutes: u32,
@@ -38,6 +41,8 @@ pub struct Preferences {
     pub voice_locale: String,
     pub voice_read_answers: bool,
     pub voice_mlx: bool,
+    pub dictation: crate::dictation::Settings,
+    pub windows: crate::window::Settings,
 }
 
 impl Default for Preferences {
@@ -52,8 +57,10 @@ impl Default for Preferences {
             eco_mode: false,
             navigation: false,
             file_search: false,
+            clipboard_history: false,
+            snippet_expansion: false,
             shortcut: "Alt+Space".into(),
-            app_shortcuts: Vec::new(),
+            hotkeys: Vec::new(),
             panel_width: 860,
             panel_height: 620,
             reset_minutes: 10,
@@ -61,6 +68,8 @@ impl Default for Preferences {
             voice_locale: "en-US".into(),
             voice_read_answers: true,
             voice_mlx: true,
+            dictation: Default::default(),
+            windows: Default::default(),
         }
     }
 }
@@ -96,6 +105,19 @@ impl Preferences {
 
     fn model(&self, provider: Provider) -> String {
         self.models.get(provider.id()).cloned().unwrap_or_default()
+    }
+
+    /// Whether one of the hotkeys already uses `shortcut`.
+    fn hotkeys_use(&self, shortcut: Shortcut) -> bool {
+        self.hotkeys.iter().any(|hotkey| hotkey.uses(shortcut))
+    }
+
+    /// Whether the panel, the dictation key or a hotkey uses `shortcut`: everything but
+    /// the window actions.
+    pub fn others_use(&self, shortcut: Shortcut) -> bool {
+        self.shortcut.parse::<Shortcut>().ok() == Some(shortcut)
+            || self.dictation.trigger() == Some(crate::dictation::Trigger::Shortcut(shortcut))
+            || self.hotkeys_use(shortcut)
     }
 
     pub fn provider_without_key(&self) -> Groq {
@@ -134,6 +156,15 @@ fn keychain_key(provider: Provider) -> Result<Option<String>> {
 #[cfg(not(target_os = "macos"))]
 fn keychain_key(_provider: Provider) -> Result<Option<String>> {
     Ok(None)
+}
+
+/// The user's Groq key, from the Keychain or the development `.env`. Reads the
+/// Keychain, so call it off the main thread.
+pub fn groq_key(app: &AppHandle) -> Option<String> {
+    keychain_key(Provider::Groq)
+        .ok()
+        .flatten()
+        .or_else(|| app.state::<AppState>().engine.config().groq_api_key.clone())
 }
 
 #[cfg(target_os = "macos")]
@@ -199,9 +230,36 @@ pub fn apply_profile(app: &AppHandle, id: i64) -> Result<()> {
     change_scope(app, |store| store.apply_profile(id))
 }
 
+/// Opens the settings window, on `section` when one is named.
 #[tauri::command]
-pub async fn open_settings(app: AppHandle) -> Result<(), String> {
-    show(&app).map_err(message)
+pub async fn open_settings(app: AppHandle, section: Option<String>) -> Result<(), String> {
+    if section.is_some() {
+        *app.state::<AppState>().settings_section.lock().unwrap() = section;
+    }
+    show(&app).map_err(message)?;
+    let _ = app.emit_to("settings", "settings://section", ());
+    Ok(())
+}
+
+/// What dictation would use right now: whether a Groq key exists, and which provider
+/// would clean up a transcript (none means the transcript is pasted as heard).
+#[tauri::command]
+pub async fn dictation_status(app: AppHandle) -> Value {
+    let handle = app.clone();
+    let groq = tauri::async_runtime::spawn_blocking(move || groq_key(&handle).is_some())
+        .await
+        .unwrap_or(false);
+    let provider = app.state::<AppState>().provider.lock().unwrap().clone();
+    let usable = !matches!(provider.provider(), Provider::ClaudeCode | Provider::Codex)
+        && (provider.has_key() || !provider.provider().requires_key());
+    let cleaner = if groq { Some("Groq") } else { usable.then(|| provider.label()) };
+    json!({"groq": groq, "cleaner": cleaner})
+}
+
+/// The section a caller asked for. A new settings window asks once it has loaded.
+#[tauri::command]
+pub fn take_settings_section(state: State<'_, AppState>) -> Option<String> {
+    state.settings_section.lock().unwrap().take()
 }
 
 pub fn message(error: anyhow::Error) -> String {
@@ -221,6 +279,10 @@ pub fn panel_options(state: State<'_, AppState>) -> Result<Value, String> {
     };
     Ok(json!({
         "navigation": prefs.navigation, "file_search": prefs.file_search,
+        "clipboard": prefs.clipboard_history,
+        "dictation_shortcut": if prefs.dictation.enabled { prefs.dictation.shortcut_title() } else { "" },
+        "snippets": crate::snippets::views(&state.snippets), "quicklinks": state.quicklinks.all(),
+        "window_actions": if prefs.windows.enabled { crate::window::actions() } else { Vec::new() },
         "voice_read_answers": prefs.voice_read_answers, "voice_locale": prefs.voice_locale, "shortcut": prefs.shortcut,
         "active": sources.iter().filter(|source| source.enabled).count(),
         "total": sources.len(), "reset_minutes": prefs.reset_minutes,
@@ -240,6 +302,12 @@ pub fn settings_snapshot(state: State<'_, AppState>) -> Result<Value, String> {
         "index_path": state.engine.config().db_path(), "index_size": index_size(&state.engine.config().db_path()),
         "embedder": state.engine.embedder().model_id(),
         "launch_status": login_status().unwrap_or(-1),
+        "snippets": state.snippets.all(), "quicklinks": state.quicklinks.all(),
+        "accessibility": crate::desktop::trusted(false),
+        "dictation_prompt": accio_core::dictation::DEFAULT_PROMPT,
+        "dictation_languages": accio_core::dictation::LANGUAGES,
+        "window_actions": crate::window::actions(),
+        "window_problems": state.windows.problems(),
     }))
 }
 
@@ -267,6 +335,8 @@ pub enum PreferenceChange {
     EcoMode { enabled: bool },
     Navigation { enabled: bool },
     FileSearch { enabled: bool },
+    ClipboardHistory { enabled: bool },
+    SnippetExpansion { enabled: bool },
     Panel {
         width: u32,
         height: u32,
@@ -276,6 +346,8 @@ pub enum PreferenceChange {
         value: String,
     },
     Voice { locale: String, read_answers: bool, mlx: bool },
+    Dictation { settings: crate::dictation::Settings },
+    Windows { settings: crate::window::Settings },
     DefaultProfile {
         id: Option<i64>,
     },
@@ -335,6 +407,15 @@ pub fn change_preference(
             PreferenceChange::EcoMode { enabled } => updated.eco_mode = enabled,
             PreferenceChange::Navigation { enabled } => updated.navigation = enabled,
             PreferenceChange::FileSearch { enabled } => updated.file_search = enabled,
+            PreferenceChange::ClipboardHistory { enabled } => updated.clipboard_history = enabled,
+            PreferenceChange::SnippetExpansion { enabled } => {
+                // Watching for keywords and pasting both need this permission.
+                ensure!(
+                    !enabled || crate::desktop::trusted(true),
+                    "Allow Accio under System Settings → Privacy & Security → Accessibility, then turn this on again."
+                );
+                updated.snippet_expansion = enabled;
+            }
             PreferenceChange::Panel {
                 width,
                 height,
@@ -357,6 +438,7 @@ pub fn change_preference(
                 let shortcut: Shortcut = value
                     .parse()
                     .context("invalid shortcut, for example Alt+Space")?;
+                ensure!(!prefs.windows.uses(shortcut), "That shortcut is already assigned in Accio");
                 ensure!(
                     shortcut
                         .mods
@@ -386,6 +468,24 @@ pub fn change_preference(
                 updated.voice_read_answers = read_answers;
                 updated.voice_mlx = mlx;
             }
+            PreferenceChange::Dictation { settings } => {
+                let trigger = settings.check()?;
+                let taken = match trigger {
+                    crate::dictation::Trigger::Shortcut(shortcut) => {
+                        prefs.shortcut.parse::<Shortcut>().ok() == Some(shortcut)
+                            || prefs.hotkeys_use(shortcut)
+                            || prefs.windows.uses(shortcut)
+                    }
+                    crate::dictation::Trigger::Modifier(_) => false,
+                };
+                ensure!(!settings.enabled || !taken, "That shortcut is already assigned in Accio");
+                crate::dictation::apply(&app, prefs.dictation.trigger(), settings.trigger())?;
+                updated.dictation = settings;
+            }
+            PreferenceChange::Windows { settings } => {
+                crate::window::change(&app, &prefs, &settings)?;
+                updated.windows = settings;
+            }
             PreferenceChange::DefaultProfile { id } => {
                 ensure!(
                     id.is_none_or(|id| engine
@@ -407,9 +507,24 @@ pub fn change_preference(
         }
         let warm_models = prefs.eco_mode && !updated.eco_mode;
         let refresh_apps = prefs.navigation != updated.navigation;
-        let launcher_changed = refresh_apps || prefs.file_search != updated.file_search;
+        let launcher_changed = refresh_apps
+            || prefs.file_search != updated.file_search
+            || prefs.clipboard_history != updated.clipboard_history
+            || (prefs.dictation.enabled, &prefs.dictation.shortcut) != (updated.dictation.enabled, &updated.dictation.shortcut)
+            || prefs.windows.enabled != updated.windows.enabled;
+        let clipboard = (prefs.clipboard_history != updated.clipboard_history)
+            .then_some(updated.clipboard_history);
+        let expansion = prefs.snippet_expansion != updated.snippet_expansion;
         *prefs = updated;
         drop(prefs);
+        match clipboard {
+            Some(true) => state.clipboard.start(),
+            Some(false) => state.clipboard.stop(),
+            None => {}
+        }
+        if expansion {
+            crate::snippets::sync(&app);
+        }
         if warm_models {
             crate::warm_models(app.clone());
         }
@@ -489,6 +604,9 @@ pub async fn test_api_key(
         updated.save(state.engine.store())?;
         if updated.provider == provider {
             *state.provider.lock().unwrap() = answer;
+        }
+        if provider == Provider::Groq {
+            state.dictation.forget_client();
         }
         *prefs = updated;
         Ok(json!({"ttft_ms": stats.ttft_ms, "models": models, "model": selected}))
@@ -761,6 +879,18 @@ mod tests {
         assert!(!preferences.navigation);
         assert!(!preferences.file_search);
         assert!(!preferences.prefetch);
+        assert!(!preferences.clipboard_history);
+        assert!(!preferences.snippet_expansion);
+        assert_eq!(preferences.dictation.shortcut, "Control+Alt+Space");
+        Ok(())
+    }
+
+    #[test]
+    fn app_hotkeys_saved_under_the_old_name_are_kept() -> Result<()> {
+        let preferences: Preferences =
+            serde_json::from_str(r#"{"app_shortcuts":[{"path":"/Applications/Notes.app","key":"F5"}]}"#)?;
+        assert_eq!(preferences.hotkeys.len(), 1);
+        assert!(serde_json::to_string(&preferences)?.contains(r#""hotkeys":[{"path":"/Applications/Notes.app","key":"F5"}]"#));
         Ok(())
     }
 }

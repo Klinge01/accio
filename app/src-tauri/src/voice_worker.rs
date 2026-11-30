@@ -15,6 +15,8 @@ struct Process {
     _child: Child,
     input: ChildStdin,
     output: Lines<BufReader<ChildStdout>>,
+    /// When the last request finished.
+    used: std::time::Instant,
 }
 
 impl Process {
@@ -36,6 +38,7 @@ impl Process {
             output: BufReader::new(child.stdout.take().context("voice stdout unavailable")?)
                 .lines(),
             _child: child,
+            used: std::time::Instant::now(),
         })
     }
 
@@ -85,7 +88,10 @@ impl VoiceWorker {
         let setup = matches!(request["op"].as_str(), Some("prepare_stt" | "prepare_tts"));
         let deadline = std::time::Duration::from_secs(if setup { 1800 } else { 300 });
         match tokio::time::timeout(deadline, process.request(request, &cancel, event)).await {
-            Ok(Ok(())) => Ok(()),
+            Ok(Ok(())) => {
+                process.used = std::time::Instant::now();
+                Ok(())
+            }
             Ok(Err(error)) => {
                 *worker = None;
                 Err(error)
@@ -94,6 +100,16 @@ impl VoiceWorker {
                 *worker = None;
                 bail!("MLX voice helper timed out")
             }
+        }
+    }
+
+    /// Stops the helper, and with it frees its model, once nothing has used it for
+    /// `after`. A helper that is busy right now is left alone.
+    pub fn unload_if_idle(&self, after: std::time::Duration) {
+        if let Ok(mut worker) = self.0.try_lock()
+            && worker.as_ref().is_some_and(|process| process.used.elapsed() >= after)
+        {
+            *worker = None;
         }
     }
 }

@@ -1,22 +1,49 @@
-use crate::{diagnostics, settings, state::AppState};
+//! Global hotkeys beyond the panel's own: one key for an application (pressing it again
+//! hides the app), for a folder or file, or for a panel command such as clipboard history.
+
+use crate::{diagnostics, panel, settings, state::AppState};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
-use tauri::{AppHandle, Manager, State, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 use tauri_plugin_opener::OpenerExt;
 
+/// A panel command a hotkey can open directly.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Command {
+    Clipboard,
+    Snippets,
+    Notes,
+    Code,
+    KillProcess,
+    /// Opens the dictation history in the panel.
+    Dictations,
+    /// Pastes the latest dictation again, without opening the panel.
+    PasteDictation,
+}
+
+/// Saved as `{"path": …}` or `{"command": …}` beside the key.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum Target {
+    Path { path: PathBuf },
+    Command { command: Command },
+}
+
 #[derive(Clone, Serialize, Deserialize)]
-pub struct AppShortcut {
-    path: PathBuf,
+pub struct Hotkey {
+    #[serde(flatten)]
+    target: Target,
     key: String,
 }
 
-fn parse(key: &str) -> Result<Shortcut> {
+pub(crate) fn parse(key: &str) -> Result<Shortcut> {
     let shortcut: Shortcut = key
         .parse()
         .context("Enter a shortcut such as F1 or Alt+Shift+Z")?;
@@ -31,9 +58,23 @@ fn parse(key: &str) -> Result<Shortcut> {
     Ok(shortcut)
 }
 
-fn register(app: &AppHandle, binding: &AppShortcut, shortcut: Shortcut) -> Result<()> {
-    let path = binding.path.clone();
-    let bundle_id = bundle_identifier(&path);
+impl Hotkey {
+    pub(crate) fn uses(&self, shortcut: Shortcut) -> bool {
+        parse(&self.key).ok() == Some(shortcut)
+    }
+}
+
+fn is_app(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
+}
+
+fn register(app: &AppHandle, binding: &Hotkey, shortcut: Shortcut) -> Result<()> {
+    let target = binding.target.clone();
+    let bundle_id = match &target {
+        Target::Path { path } if is_app(path) => bundle_identifier(path),
+        _ => None,
+    };
     let held = AtomicBool::new(false);
     app.global_shortcut()
         .on_shortcut(shortcut, move |app, _, event| {
@@ -44,22 +85,49 @@ fn register(app: &AppHandle, binding: &AppShortcut, shortcut: Shortcut) -> Resul
             if held.swap(true, Ordering::Relaxed) {
                 return;
             }
-            let path = path.clone();
+            let target = target.clone();
             let bundle_id = bundle_id.clone();
             let app = app.clone();
             let _ = app.clone().run_on_main_thread(move || {
-                if let Err(error) = toggle(&app, &path, bundle_id.as_deref()) {
-                    crate::tray::show_error(&app, format!("App shortcut: {error:#}"));
+                if let Err(error) = run(&app, &target, bundle_id.as_deref()) {
+                    crate::tray::show_error(&app, format!("Hotkey: {error:#}"));
                 }
             });
         })?;
     Ok(())
 }
 
+fn run(app: &AppHandle, target: &Target, bundle_id: Option<&str>) -> Result<()> {
+    match target {
+        Target::Path { path } if is_app(path) => toggle(app, path, bundle_id),
+        Target::Path { path } => {
+            ensure!(path.exists(), "{} has moved or been removed", path.display());
+            // A folder opens in Finder; a file opens in its application.
+            app.opener()
+                .open_path(path.to_str().context("Unsupported path")?, None::<&str>)?;
+            Ok(())
+        }
+        Target::Command { command: Command::PasteDictation } => {
+            crate::dictation::paste_last(app);
+            Ok(())
+        }
+        Target::Command { command } => {
+            let Some(window) = app.get_webview_window("panel") else {
+                return Ok(());
+            };
+            let fresh = !window.is_visible()?;
+            panel::show(app)?;
+            // After `panel://shown`, which resets the panel to the launcher.
+            window.emit("panel://command", serde_json::json!({"command": command, "fresh": fresh}))?;
+            Ok(())
+        }
+    }
+}
+
 pub fn restore(app: &AppHandle) {
     let state = app.state::<AppState>();
     let preferences = state.preferences.lock().unwrap();
-    for binding in &preferences.app_shortcuts {
+    for binding in &preferences.hotkeys {
         if let Err(error) = parse(&binding.key).and_then(|key| register(app, binding, key)) {
             diagnostics::log(
                 &state.engine.config().home,
@@ -163,54 +231,53 @@ fn toggle(_app: &AppHandle, _path: &Path, _bundle_id: Option<&str>) -> Result<()
     anyhow::bail!("Application shortcuts require macOS")
 }
 
+/// Lets the user pick what a hotkey opens: an application, a folder, or a file.
 #[tauri::command]
-pub async fn choose_shortcut_app(
+pub async fn choose_hotkey_target(
     app: AppHandle,
     window: WebviewWindow,
+    kind: String,
 ) -> Result<Option<PathBuf>, String> {
     let path = tauri::async_runtime::spawn_blocking(move || {
-        app.dialog()
-            .file()
-            .set_title("Choose an application")
-            .set_parent(&window)
-            .set_directory("/Applications")
-            .add_filter("Applications", &["app"])
-            .blocking_pick_file()
-            .and_then(|file| file.into_path().ok())
+        let dialog = app.dialog().file().set_parent(&window);
+        let chosen = match kind.as_str() {
+            "folder" => dialog.set_title("Choose a folder").blocking_pick_folder(),
+            "file" => dialog.set_title("Choose a file").blocking_pick_file(),
+            _ => dialog
+                .set_title("Choose an application")
+                .set_directory("/Applications")
+                .add_filter("Applications", &["app"])
+                .blocking_pick_file(),
+        };
+        chosen.and_then(|file| file.into_path().ok())
     })
     .await
     .map_err(|error| error.to_string())?;
     Ok(path)
 }
 
+/// Assigns `key` to `target`, or removes the target's hotkey when `key` is null.
 #[tauri::command]
-pub fn set_app_shortcut(
+pub fn set_hotkey(
     app: AppHandle,
     state: State<'_, AppState>,
-    path: PathBuf,
+    target: Target,
     key: Option<String>,
 ) -> Result<(), String> {
     let change = || -> Result<()> {
-        let path = if key.is_some() {
-            let path = path
-                .canonicalize()
-                .context("The selected application is unavailable")?;
-            ensure!(
-                path.is_dir()
-                    && path
-                        .extension()
-                        .is_some_and(|ext| ext.eq_ignore_ascii_case("app")),
-                "Choose a macOS application"
-            );
-            path
-        } else {
-            path
+        let target = match target {
+            Target::Path { path } if key.is_some() => Target::Path {
+                path: path
+                    .canonicalize()
+                    .context("The selected item is unavailable")?,
+            },
+            other => other,
         };
         let mut preferences = state.preferences.lock().unwrap();
         let prior = preferences
-            .app_shortcuts
+            .hotkeys
             .iter()
-            .find(|binding| binding.path == path);
+            .find(|binding| binding.target == target);
         let old = prior.map(|binding| parse(&binding.key)).transpose()?;
         let next = key.as_deref().map(parse).transpose()?;
         let manager = app.global_shortcut();
@@ -218,21 +285,23 @@ pub fn set_app_shortcut(
             return Ok(());
         }
         let mut updated = preferences.clone();
-        updated.app_shortcuts.retain(|binding| binding.path != path);
+        updated.hotkeys.retain(|binding| binding.target != target);
         if let (Some(key), Some(next)) = (key, next) {
             ensure!(
                 preferences.shortcut.parse::<Shortcut>().ok() != Some(next)
+                    && preferences.dictation.shortcut.parse::<Shortcut>().ok() != Some(next)
+                    && !preferences.windows.uses(next)
                     && !updated
-                        .app_shortcuts
+                        .hotkeys
                         .iter()
                         .any(|binding| parse(&binding.key).ok() == Some(next)),
                 "That shortcut is already assigned in Accio"
             );
-            let binding = AppShortcut { path, key };
+            let binding = Hotkey { target, key };
             register(&app, &binding, next).context(
                 "Could not register this shortcut. Check whether macOS or another app uses it.",
             )?;
-            updated.app_shortcuts.push(binding);
+            updated.hotkeys.push(binding);
         }
         if let Err(error) = updated.save(state.engine.store()) {
             if let Some(next) = next {
@@ -268,5 +337,29 @@ mod tests {
         assert!(parse("Alt+Shift+Z").is_ok());
         assert!(parse("Z").is_err());
         assert!(parse("Shift+Z").is_err());
+    }
+
+    #[test]
+    fn reads_hotkeys_saved_before_folders_and_commands_existed() -> Result<()> {
+        let saved: Vec<Hotkey> = serde_json::from_str(
+            r#"[{"path":"/Applications/Notes.app","key":"F5"},{"command":"clipboard","key":"Alt+Super+V"}]"#,
+        )?;
+        assert_eq!(
+            saved[0].target,
+            Target::Path {
+                path: "/Applications/Notes.app".into()
+            }
+        );
+        assert_eq!(
+            saved[1].target,
+            Target::Command {
+                command: Command::Clipboard
+            }
+        );
+        assert_eq!(
+            serde_json::to_string(&saved[1])?,
+            r#"{"command":"clipboard","key":"Alt+Super+V"}"#
+        );
+        Ok(())
     }
 }

@@ -1,11 +1,16 @@
 // @vitest-environment jsdom
 import { beforeEach, expect, it, vi } from "vitest";
 import panel from "../index.html?raw";
-import { calculate, route } from "./launcher";
+import { actionsFor, pressed } from "./actions";
+import { entryGlyph } from "./icons";
+import { ago, calculate, localEntries, route, type Quicklink, type SnippetView } from "./launcher";
 
 const ipc = vi.hoisted(() => ({
   invoke: vi.fn<(command: string, args?: Record<string, unknown>) => Promise<unknown>>(),
-  state: { navigation: true, file_search: true, code_scope: null as number | null },
+  state: {
+    navigation: true, file_search: true, code_scope: null as number | null,
+    snippets: [] as SnippetView[], quicklinks: [] as Quicklink[],
+  },
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: ipc.invoke }));
@@ -17,6 +22,8 @@ beforeEach(() => {
   ipc.state.navigation = true;
   ipc.state.file_search = true;
   ipc.state.code_scope = null;
+  ipc.state.snippets = [{ id: 3, name: "Signature", keyword: ";sig", preview: "Kind regards" }];
+  ipc.state.quicklinks = [{ id: 2, name: "GitHub", keyword: "gh", url: "https://github.com/search?q={query}" }];
   document.body.innerHTML = new DOMParser().parseFromString(panel, "text/html").body.innerHTML;
   Element.prototype.scrollIntoView = vi.fn();
   ipc.invoke.mockImplementation(async (command, args) => {
@@ -36,6 +43,15 @@ beforeEach(() => {
     if (command === "launcher_search" && args?.kind === "file") return [
       { kind: "file", title: "report.pdf", path: "/Documents/report.pdf" },
     ];
+    if (command === "clipboard_search") return [
+      { id: 7, title: "hello world", pinned: false, at: Date.now() / 1000 - 180, app: "/Applications/Notes.app" },
+    ];
+    if (command === "clipboard_paste") return false;
+    if (command === "dictation_history") return [
+      { id: 5, title: "Reply to Anna that the deploy is done.", at: Date.now() / 1000 - 30, edited: true },
+      { id: 4, title: "git status", at: Date.now() / 1000 - 4000, edited: false },
+    ];
+    if (command === "use_dictation") return true;
     if (command === "use_code_scope") ipc.state.code_scope = args?.id as number | null;
     return [];
   });
@@ -171,4 +187,137 @@ it("marks the process awaiting confirmation and clears the mark on Escape", asyn
   document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
   expect(row.hasAttribute("data-confirm")).toBe(false);
   expect(ipc.invoke.mock.calls.map(([command]) => command)).not.toContain("kill_process");
+});
+
+const ready = () => vi.waitFor(() => expect(ipc.invoke).toHaveBeenCalledWith("launcher_search", { kind: "app", query: "" }));
+const results = () => document.querySelector("#launcher-results")!;
+const status = () => document.querySelector("#launcher-status")!.textContent;
+const commands = () => ipc.invoke.mock.calls.map(([command]) => command);
+
+it("opens a quicklink with what follows its keyword, and waits when nothing follows", async () => {
+  await import("./main");
+  await ready();
+  const input = type("gh");
+  await vi.waitFor(() => expect(results().textContent).toContain("GitHub"));
+  submit();
+  await vi.waitFor(() => expect(input.value).toBe("gh "));
+  expect(commands()).not.toContain("open_quicklink");
+  type("gh tauri window effects");
+  expect(document.querySelector(".launcher-result .path")?.textContent).toBe("tauri window effects");
+  submit();
+  await vi.waitFor(() => expect(ipc.invoke).toHaveBeenCalledWith("open_quicklink", { id: 2, argument: "tauri window effects" }));
+});
+
+it("pastes a snippet found by its keyword", async () => {
+  await import("./main");
+  await ready();
+  type(";sig");
+  await vi.waitFor(() => expect(results().textContent).toContain("Kind regards"));
+  expect(document.querySelector("#primary-label")?.textContent).toBe("Paste");
+  submit();
+  await vi.waitFor(() => expect(ipc.invoke).toHaveBeenCalledWith("use_snippet", { id: 3, paste: true }));
+});
+
+it("lists copied text with the app it came from and says when it could only copy", async () => {
+  await import("./main");
+  type("Clipboard History");
+  submit();
+  await vi.waitFor(() => expect(results().textContent).toContain("hello world"));
+  const row = document.querySelector<HTMLElement>(".launcher-result")!;
+  expect(row.querySelector("img")?.getAttribute("src")).toContain(encodeURIComponent("/Applications/Notes.app"));
+  expect(row.querySelector("small")?.textContent).toBe("3 min");
+  expect(row.title).toBe("");
+  type("hello");
+  expect(ipc.invoke).toHaveBeenLastCalledWith("clipboard_search", { query: "hello" });
+  submit();
+  await vi.waitFor(() => expect(ipc.invoke).toHaveBeenCalledWith("clipboard_paste", { id: 7 }));
+  await vi.waitFor(() => expect(status()).toContain("Accessibility"));
+});
+
+it("offers actions for the selected result from a menu and by shortcut", async () => {
+  await import("./main");
+  const input = type("/good");
+  await vi.waitFor(() => expect(results().textContent).toContain("Goodnotes"));
+  const menu = document.querySelector<HTMLElement>("#actions")!;
+  const press = (init: KeyboardEventInit) => input.dispatchEvent(new KeyboardEvent("keydown", { cancelable: true, bubbles: true, ...init }));
+  press({ key: "k", metaKey: true });
+  expect(menu.hidden).toBe(false);
+  expect(Array.from(menu.children, (item) => item.querySelector("span")?.textContent)).toEqual(["Open", "Show in Finder", "Copy path", "Quit"]);
+  press({ key: "Escape" });
+  expect(menu.hidden).toBe(true);
+  expect(commands()).not.toContain("hide_panel");
+  press({ key: "k", metaKey: true });
+  press({ key: "ArrowDown" });
+  expect(results().children[0].getAttribute("aria-selected")).toBe("true");
+  press({ key: "Enter" });
+  await vi.waitFor(() => expect(ipc.invoke).toHaveBeenCalledWith("reveal_path", { path: "/Applications/Goodfood.app" }));
+  expect(menu.hidden).toBe(true);
+  expect(commands()).not.toContain("launcher_open");
+  press({ key: "C", metaKey: true, shiftKey: true });
+  await vi.waitFor(() => expect(ipc.invoke).toHaveBeenCalledWith("copy_text", { text: "/Applications/Goodfood.app" }));
+  await vi.waitFor(() => expect(status()).toBe("Copied path"));
+});
+
+it("ranks what a query names outright above what it merely matches", () => {
+  const library = {
+    snippets: [{ id: 1, name: "Address", keyword: "addr", preview: "1 Main St" }],
+    quicklinks: [{ id: 2, name: "GitHub", keyword: "gh", url: "https://github.com/search?q={query}" }],
+  };
+  expect(localEntries("", library)).toMatchObject({ exact: [], others: { length: 8 } });
+  expect(localEntries("gh rust", library).exact).toMatchObject([{ kind: "quicklink", id: 2, argument: "rust" }]);
+  expect(localEntries("git", library)).toMatchObject({ exact: [], others: [{ kind: "quicklink", argument: "" }] });
+  expect(localEntries("git hub", library).others).toEqual([]);
+  expect(localEntries("ADDR", library).exact).toMatchObject([{ kind: "snippet", id: 1 }]);
+  expect(localEntries("addre", library).others).toMatchObject([{ kind: "snippet", id: 1 }]);
+  expect(localEntries("snippets", library).exact).toMatchObject([{ kind: "command", action: "snippets" }]);
+});
+
+it("offers window actions only to a query that names them", () => {
+  const library = {
+    snippets: [], quicklinks: [],
+    window_actions: [{ id: "left_half", title: "Left Half" }, { id: "top_left", title: "Top Left" }],
+  };
+  expect(localEntries("", library).others).toHaveLength(8);
+  expect(localEntries("left", library).others).toMatchObject([
+    { kind: "command", action: "window", window: "left_half" }, { kind: "command", action: "window", window: "top_left" },
+  ]);
+  expect(localEntries("Left Half", library).exact).toEqual([{ kind: "command", title: "Left Half", action: "window", window: "left_half" }]);
+  expect(entryGlyph({ kind: "command", action: "window" })).toBe("window");
+});
+
+it("reads shortcuts as written and labels a quicklink that still needs its query", () => {
+  const key = (init: KeyboardEventInit) => new KeyboardEvent("keydown", init);
+  expect(pressed("⌘↵", key({ key: "Enter", metaKey: true }))).toBe(true);
+  expect(pressed("⌘↵", key({ key: "Enter" }))).toBe(false);
+  expect(pressed("⌘P", key({ key: "p", metaKey: true, shiftKey: true }))).toBe(false);
+  expect(pressed("⌃X", key({ key: "x", ctrlKey: true }))).toBe(true);
+  const link = { kind: "quicklink" as const, title: "GitHub", id: 2, keyword: "gh", url: "https://github.com/search?q={query}" };
+  expect(actionsFor({ ...link, argument: "" })[0].title).toBe("Search…");
+  expect(actionsFor({ ...link, argument: "rust" })[0].title).toBe("Open");
+  expect(actionsFor({ kind: "clip", id: 1, title: "x", pinned: true, at: 0, app: null }).map(({ title }) => title))
+    .toEqual(["Paste", "Copy", "Unpin", "Save as snippet", "Delete"]);
+  expect([ago(100, 130), ago(100, 400), ago(0, 7300), ago(0, 200000)]).toEqual(["now", "5 min", "2 h", "2 d"]);
+});
+
+it("pastes past dictations, as cleaned or as heard, and the latest one by command", async () => {
+  await import("./main");
+  const input = type("Dictation History");
+  submit();
+  await vi.waitFor(() => expect(results().textContent).toContain("Reply to Anna"));
+  expect(results().children.length).toBe(2);
+  expect(Array.from(document.querySelectorAll(".launcher-result small"), (label) => label.textContent)).toEqual(["now", "1 h"]);
+  type("git");
+  expect(results().children.length).toBe(1);
+  expect(ipc.invoke.mock.calls.filter(([command]) => command === "dictation_history").length).toBe(1);
+  expect(actionsFor({ kind: "dictation", id: 4, title: "git status", at: 0, edited: false }).map(({ id }) => id))
+    .not.toContain("paste_original");
+  type("");
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, shiftKey: true, cancelable: true, bubbles: true }));
+  await vi.waitFor(() => expect(ipc.invoke).toHaveBeenCalledWith("use_dictation", { id: 5, original: true, paste: true }));
+  submit();
+  await vi.waitFor(() => expect(ipc.invoke).toHaveBeenCalledWith("use_dictation", { id: 5, original: false, paste: true }));
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+  type("Paste Last Dictation");
+  submit();
+  await vi.waitFor(() => expect(ipc.invoke).toHaveBeenCalledWith("use_dictation", { id: null, original: false, paste: true }));
 });

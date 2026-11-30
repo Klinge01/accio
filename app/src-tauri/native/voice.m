@@ -5,6 +5,7 @@
 
 typedef void (*AccioAudioEvent)(uint64_t, const float *, size_t, uint32_t, bool);
 typedef void (*AccioVoiceEvent)(uint64_t, int, const char *);
+float *accio_audio_resample(const float *samples, size_t count, uint32_t rate, size_t *converted);
 enum { Listening, Partial, Final, Failed, Cancelled, PlaybackIdle, PlaybackStarted, Finalizing };
 
 @interface AccioVoice : NSObject <AVSpeechSynthesizerDelegate> {
@@ -13,6 +14,10 @@ enum { Listening, Partial, Final, Failed, Cancelled, PlaybackIdle, PlaybackStart
 @property(nonatomic) uint64_t session;
 @property(nonatomic) BOOL handsFree;
 @property(nonatomic) BOOL mlx;
+// Dictation into other apps: one recording, handed over at 16 kHz when it ends.
+@property(nonatomic) BOOL dictation;
+// The longest recording kept, in seconds.
+@property(nonatomic) double limit;
 @property(nonatomic, strong) NSMutableData *samples;
 @property(nonatomic) double captureRate;
 @property(nonatomic) double lastPartial;
@@ -47,6 +52,7 @@ enum { Listening, Partial, Final, Failed, Cancelled, PlaybackIdle, PlaybackStart
 - (void)speak:(uint64_t)id text:(NSString *)text locale:(NSString *)locale;
 - (void)stopPlayback;
 - (void)sendAudio:(BOOL)final;
+- (void)captureStarted:(uint64_t)session;
 - (void)play:(uint64_t)id samples:(const float *)samples count:(size_t)count rate:(uint32_t)rate text:(NSString *)text;
 @end
 
@@ -130,7 +136,7 @@ static double now(void) { return NSProcessInfo.processInfo.systemUptime; }
     atomic_store_explicit(&_lastSound, self.started, memory_order_relaxed);
     __weak AccioVoice *owner = self;
     BOOL measureSound = self.handsFree || self.mlx;
-    NSUInteger byteLimit = (NSUInteger)(format.sampleRate * 45) * sizeof(float);
+    NSUInteger byteLimit = (NSUInteger)(format.sampleRate * self.limit) * sizeof(float);
     @try {
         [input installTapOnBus:0 bufferSize:1024 format:format block:^(AVAudioPCMBuffer *buffer, AVAudioTime *time) {
             (void)time;
@@ -199,13 +205,41 @@ static double now(void) { return NSProcessInfo.processInfo.systemUptime; }
         });
     }];
 
+    AVAudioEngine *engine = self.engine;
+    if (self.dictation) {
+        // Opening the microphone can take a few hundred milliseconds, longer over
+        // Bluetooth. A dictation starts from a global hotkey, so that wait must not
+        // hold up the main thread.
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            NSError *error = nil;
+            [engine prepare];
+            BOOL running = [engine startAndReturnError:&error];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                AccioVoice *voice = owner;
+                if (!voice || voice.session != session || voice.ending) {
+                    // Finished or cancelled while the microphone was opening.
+                    [engine stop];
+                } else if (!running) {
+                    [voice complete:Failed text:error.localizedDescription ?: @"The microphone could not start."];
+                } else {
+                    [voice captureStarted:session];
+                }
+            });
+        });
+        return;
+    }
     NSError *error = nil;
-    [self.engine prepare];
-    if (![self.engine startAndReturnError:&error]) {
+    [engine prepare];
+    if (![engine startAndReturnError:&error]) {
         [self complete:Failed text:error.localizedDescription ?: @"The microphone could not start."];
         return;
     }
+    [self captureStarted:session];
+}
 
+// The microphone is running: watch for device changes and time limits, and say so.
+- (void)captureStarted:(uint64_t)session {
+    __weak AccioVoice *owner = self;
     self.configurationObserver = [NSNotificationCenter.defaultCenter addObserverForName:AVAudioEngineConfigurationChangeNotification
         object:self.engine queue:nil usingBlock:^(NSNotification *notification) {
             (void)notification;
@@ -226,6 +260,10 @@ static double now(void) { return NSProcessInfo.processInfo.systemUptime; }
             if (!voice || voice.session != session || voice.ending) return;
             double time = now();
             double lastSound = atomic_load_explicit(&voice->_lastSound, memory_order_relaxed);
+            if (voice.dictation) {
+                if (time - voice.started >= voice.limit) [voice finish:session];
+                return;
+            }
             if (voice.mlx && time - voice.lastPartial >= 1.1 && lastSound > voice.started) {
                 voice.lastPartial = time;
                 [voice sendAudio:NO];
@@ -318,9 +356,32 @@ static double now(void) { return NSProcessInfo.processInfo.systemUptime; }
 }
 - (void)sendAudio:(BOOL)final {
     NSData *copy;
-    @synchronized (self.samples) { copy = [self.samples copy]; }
+    // A finished recording has no tap appending to it, so it needs no copy.
+    @synchronized (self.samples) { copy = final ? self.samples : [self.samples copy]; }
     if (final && atomic_load_explicit(&_lastSound, memory_order_relaxed) <= self.started) {
         [self complete:Final text:@""];
+        return;
+    }
+    if (self.dictation) {
+        uint64_t session = self.session;
+        uint32_t rate = (uint32_t)self.captureRate;
+        __weak AccioVoice *owner = self;
+        // Converting minutes of audio takes long enough to stall every window, so it
+        // happens off the main thread. The block keeps the recording alive.
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            size_t count = 0;
+            float *speech = accio_audio_resample(copy.bytes, copy.length / sizeof(float), rate, &count);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                AccioVoice *voice = owner;
+                if (voice && voice.session == session) {
+                    // The receiver copies the samples. A Final event with no audio
+                    // before it means nothing was heard.
+                    if (speech) voice.audioCallback(session, speech, count, 16000, true);
+                    [voice complete:Final text:@""];
+                }
+                free(speech);
+            });
+        });
         return;
     }
     self.audioCallback(self.session, copy.bytes, copy.length / sizeof(float), (uint32_t)self.captureRate, final);
@@ -429,9 +490,27 @@ static AccioVoice *voice(void) {
 }
 
 void accio_voice_start(uint64_t id, const char *locale, bool handsFree, bool mlx, AccioVoiceEvent callback, AccioAudioEvent audio) {
-    voice().callback = callback;
-    voice().audioCallback = audio;
-    [voice() start:id locale:@(locale) handsFree:handsFree mlx:mlx];
+    AccioVoice *current = voice();
+    // A capture in progress ends through its own callbacks, before they are replaced.
+    [current complete:Cancelled text:nil];
+    current.callback = callback;
+    current.audioCallback = audio;
+    current.dictation = NO;
+    current.limit = 45;
+    [current start:id locale:@(locale) handsFree:handsFree mlx:mlx];
+}
+
+// Records until `accio_voice_finish`, or for `limit` seconds. `audio` then receives the
+// whole recording once, as 16 kHz mono, followed by a Final event with no text. No
+// partial results, no speech recognition permission: only the microphone.
+void accio_voice_record(uint64_t id, double limit, AccioVoiceEvent callback, AccioAudioEvent audio) {
+    AccioVoice *current = voice();
+    [current complete:Cancelled text:nil];
+    current.callback = callback;
+    current.audioCallback = audio;
+    current.dictation = YES;
+    current.limit = limit;
+    [current start:id locale:@"en-US" handsFree:NO mlx:YES];
 }
 
 void accio_voice_finish(uint64_t id) { [voice() finish:id]; }

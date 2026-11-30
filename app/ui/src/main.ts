@@ -1,10 +1,15 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Chat, debounce, shouldShowCitations } from "./chat";
-import { calculate, commandEntries, route, type Entry, type PathEntry, type ProcessMatch } from "./launcher";
+import { actionsFor, pressed, type Action } from "./actions";
+import {
+  ago, calculate, localEntries, QUERY, route, snippetEntries,
+  type Clip, type CommandAction, type DictationView, type Entry, type PathEntry, type ProcessMatch, type Quicklink,
+  type SnippetView, type WindowAction,
+} from "./launcher";
 import { mountVoice } from "./voice";
 import "../styles.css";
-import { decorateResult, hydrateGlyphs } from "./icons";
+import { decorateResult, glyph, hydrateGlyphs } from "./icons";
 
 hydrateGlyphs();
 
@@ -46,6 +51,9 @@ const results = document.querySelector<HTMLElement>("#launcher-results")!;
 const launcherStatus = document.querySelector<HTMLElement>("#launcher-status")!;
 const back = document.querySelector<HTMLButtonElement>("#back-to-launcher")!;
 const launcherShortcuts = document.querySelector<HTMLElement>("#launcher-shortcuts")!;
+const primaryLabel = document.querySelector<HTMLElement>("#primary-label")!;
+const actionsButton = document.querySelector<HTMLButtonElement>("#actions-button")!;
+const actionsMenu = document.querySelector<HTMLElement>("#actions")!;
 const voiceControls = document.querySelector<HTMLElement>(".voice-controls")!;
 const resetButton = document.querySelector<HTMLButtonElement>("#reset")!;
 const scopeLabel = document.querySelector<HTMLElement>("#scope")!;
@@ -69,11 +77,22 @@ interface PanelOptions {
   voice_read_answers: boolean;
   voice_locale: string;
   shortcut: string;
+  clipboard: boolean;
+  snippets: SnippetView[];
+  quicklinks: Quicklink[];
+  /** The dictation shortcut, or empty when dictation is off. */
+  dictation_shortcut: string;
+  window_actions: WindowAction[];
 }
 
-let options: PanelOptions = { navigation: false, file_search: false, active: 0, total: 0, reset_minutes: 10, profiles: [], repos: [], code_scope: null, voice_read_answers: true, voice_locale: "en-US", shortcut: "Alt+Space" };
+const defaults: PanelOptions = {
+  navigation: false, file_search: false, active: 0, total: 0, reset_minutes: 10, profiles: [], repos: [], code_scope: null,
+  voice_read_answers: true, voice_locale: "en-US", shortcut: "Alt+Space", clipboard: false, snippets: [], quicklinks: [],
+  dictation_shortcut: "", window_actions: [],
+};
+let options = defaults;
 async function refreshOptions() {
-  options = await invoke<PanelOptions>("panel_options");
+  options = { ...defaults, ...await invoke<Partial<PanelOptions>>("panel_options") };
   microphone.setAttribute("aria-description", `Hold ${options.shortcut} to dictate, then release to send.`);
   updateMode();
   if (mode !== "chat") searchLauncher();
@@ -108,7 +127,11 @@ function setStreaming(streaming: boolean) {
   submit.setAttribute("aria-label", submit.title);
 }
 
-let mode: "launcher" | "repos" | "processes" | "chat" = "launcher";
+let mode: "launcher" | "repos" | "processes" | "clipboard" | "snippets" | "dictations" | "chat" = "launcher";
+/** Past dictations, read when their list opens. There are few, so typing filters them here. */
+let dictations: DictationView[] = [];
+/** The open action menu: the result it belongs to, its actions, and the highlighted one. */
+let menu: { entry: Entry; actions: Action[]; index: number } | undefined;
 let codeQuestion = "";
 let entries: Entry[] = [];
 let selected = 0;
@@ -123,7 +146,8 @@ function updateMode() {
   conversation.hidden = !inChat;
   voiceControls.hidden = !inChat;
   launcherShortcuts.hidden = inChat;
-  microphone.hidden = mode === "repos" || mode === "processes";
+  microphone.hidden = mode !== "launcher" && !inChat;
+  actionsButton.hidden = inChat || !entries.length;
   resetButton.hidden = !inChat;
   back.hidden = mode === "launcher";
   scopeLabel.hidden = !inChat;
@@ -131,6 +155,9 @@ function updateMode() {
   const repo = options.repos.find(({ id }) => id === options.code_scope);
   scopeLabel.textContent = repo ? `Code: ${repo.name}` : `${options.active} of ${options.total} sources`;
   input.placeholder = mode === "processes" ? "Find a process by name or PID…"
+    : mode === "clipboard" ? "Search what you copied…"
+    : mode === "snippets" ? "Search snippets…"
+    : mode === "dictations" ? "Search what you dictated…"
     : mode === "repos" ? "Choose a code repository…"
     : !inChat ? "Search apps and commands…"
     : repo ? `Ask about the ${repo.name} code…` : "Ask about your notes, or anything…";
@@ -151,6 +178,7 @@ function updateMode() {
 
 function changeMode(next: typeof mode, value = "") {
   mode = next;
+  closeActions();
   confirmProcess = undefined;
   if (next === "chat") loadChatRenderer();
   input.value = value;
@@ -160,7 +188,31 @@ function changeMode(next: typeof mode, value = "") {
   searchLauncher();
 }
 
+/** The small label at the right of a row. */
+function label(entry: Entry) {
+  switch (entry.kind) {
+    case "process": return `PID ${entry.identity.pid}`;
+    case "app": return "Application";
+    case "file": return "File";
+    case "repo": return "Repository";
+    case "command": return "Command";
+    case "calculator": return "Copy result";
+    case "clip": return entry.pinned ? "Pinned" : ago(entry.at);
+    case "dictation": return ago(entry.at);
+    case "snippet": return entry.keyword || "Snippet";
+    case "quicklink": return "Quicklink";
+  }
+}
+
+/** A row's second line: where a file is, what a snippet says, what a quicklink will look for. */
+function detail(entry: Entry) {
+  if ("path" in entry) return entry.path;
+  if (entry.kind === "snippet") return entry.preview;
+  if (entry.kind === "quicklink") return entry.argument || (entry.url.includes(QUERY) ? `${entry.keyword} …` : entry.url);
+}
+
 function renderResults(next: Entry[], status = "") {
+  closeActions();
   entries = next;
   selected = 0;
   results.replaceChildren(...next.map((entry, index) => {
@@ -169,9 +221,9 @@ function renderResults(next: Entry[], status = "") {
     row.tabIndex = -1;
     row.id = `launcher-result-${index}`;
     row.setAttribute("role", "option");
-    const labels = { process: entry.kind === "process" ? `PID ${entry.identity.pid}` : "", app: "Application", file: "File", repo: "Repository", command: "Command", calculator: "Copy result" };
-    row.append(element("span", "", entry.title), element("small", "", labels[entry.kind]));
-    if ("path" in entry) row.append(element("span", "path", entry.path));
+    row.append(element("span", "", entry.title), element("small", "", label(entry)));
+    const second = detail(entry);
+    if (second) row.append(element("span", "path", second));
     decorateResult(row, entry);
     row.addEventListener("mousedown", (event) => event.preventDefault());
     row.addEventListener("click", () => void activate(entry).catch(launcherError));
@@ -182,11 +234,14 @@ function renderResults(next: Entry[], status = "") {
 }
 
 function selectResult(index: number, scroll = true) {
+  actionsButton.hidden = mode === "chat" || !entries.length;
   if (!entries.length) {
     input.removeAttribute("aria-activedescendant");
+    primaryLabel.textContent = "Open";
     return;
   }
   selected = (index + entries.length) % entries.length;
+  primaryLabel.textContent = actionsFor(entries[selected])[0].title;
   if (confirmProcess && entries[selected] !== confirmProcess) {
     confirmProcess = undefined;
     launcherStatus.textContent = "";
@@ -219,6 +274,28 @@ function searchLauncher() {
     }).catch((error: unknown) => { if (version === searchVersion) launcherError(error); });
     return;
   }
+  if (mode === "clipboard") {
+    // Keep the list on screen while typing; only a fresh visit starts empty.
+    if (entries[0]?.kind !== "clip") renderResults([]);
+    pendingSearch = invoke<Clip[]>("clipboard_search", { query: text }).then((clips) => {
+      if (version !== searchVersion) return;
+      renderResults(clips.map((clip) => ({ kind: "clip", ...clip })),
+        clips.length ? "" : text ? "Nothing you copied matches" : "Text you copy appears here.");
+    }).catch((error: unknown) => { if (version === searchVersion) renderResults([], String(error)); });
+    return;
+  }
+  if (mode === "dictations") {
+    const matching: Entry[] = dictations.filter(({ title }) => title.toLowerCase().includes(text.toLowerCase()))
+      .map((dictation) => ({ kind: "dictation", ...dictation }));
+    renderResults(matching, matching.length ? "" : dictations.length ? "No dictation matches"
+      : `Nothing dictated yet. Hold ${options.dictation_shortcut || "the dictation shortcut"} in any app and speak.`);
+    return;
+  }
+  if (mode === "snippets") {
+    const snippets = snippetEntries(text, options.snippets);
+    renderResults(snippets, snippets.length ? "" : options.snippets.length ? "No matching snippet" : "Add snippets in Settings → Snippets.");
+    return;
+  }
   if (mode === "repos") {
     const repos: Entry[] = options.repos.filter(({ name }) => name.toLowerCase().includes(text.toLowerCase()))
       .map(({ name, id }) => ({ kind: "repo", title: name, id }));
@@ -236,8 +313,9 @@ function searchLauncher() {
   }
   const { kind, query, explicit } = route(text);
   const computed = explicit ? undefined : calculate(query);
-  const builtins: Entry[] = explicit ? [] : commandEntries(query);
-  if (computed !== undefined) builtins.unshift({ kind: "calculator", title: computed });
+  const local: { exact: Entry[]; others: Entry[] } = explicit ? { exact: [], others: [] } : localEntries(query, options);
+  if (computed !== undefined) local.exact.unshift({ kind: "calculator", title: computed });
+  const builtins = [...local.exact, ...local.others];
   const enabled = kind === "file" ? options.file_search : options.navigation;
   const search = computed === undefined && enabled && query.length <= 160 && (kind === "app" || query !== "");
   const hint = explicit && !enabled ? (kind === "file" ? "Enable file search in Settings → Launcher." : "Enable navigation in Settings → Launcher.")
@@ -252,13 +330,11 @@ function searchLauncher() {
     try {
       const paths = await invoke<PathEntry[]>("launcher_search", { kind, query });
       if (version !== searchVersion) return;
-      const exact = builtins.filter(({ title, kind }) => kind === "calculator" || title.toLowerCase() === query.toLowerCase());
-      const others = builtins.filter((item) => !exact.includes(item));
       const next = [
         ...paths.filter(({ preferred }) => preferred),
-        ...(text === "" ? builtins : exact),
+        ...(text === "" ? builtins : local.exact),
         ...paths.filter(({ preferred }) => !preferred),
-        ...(text === "" ? [] : others),
+        ...(text === "" ? [] : local.others),
       ];
       renderResults(next, next.length ? "" : kind === "file" ? "No matching filenames" : "No matching applications or commands");
     } catch (error) {
@@ -325,15 +401,143 @@ async function activate(entry: Entry, confirmedByReturn = false) {
   } else if (entry.kind === "calculator") {
     await invoke("copy_calculation", { value: entry.title });
     launcherStatus.textContent = "Copied result";
-  } else if (entry.action === "notes") {
-    await enterChat(null);
-  } else if (entry.action === "code") {
-    await enterCode();
-  } else if (entry.action === "kill_process") {
-    changeMode("processes");
+  } else if (entry.kind === "clip") {
+    delivered(await invoke<boolean>("clipboard_paste", { id: entry.id }));
+  } else if (entry.kind === "dictation") {
+    delivered(await invoke<boolean>("use_dictation", { id: entry.id, original: false, paste: true }));
+  } else if (entry.kind === "snippet") {
+    delivered(await invoke<boolean>("use_snippet", { id: entry.id, paste: true }));
+  } else if (entry.kind === "quicklink") {
+    if (entry.url.includes(QUERY) && !entry.argument.trim()) {
+      // The keyword alone: wait for what to look for.
+      input.value = `${entry.keyword} `;
+      searchLauncher();
+      launcherStatus.textContent = `Type what to look for in ${entry.title}, then press Return.`;
+    } else {
+      await invoke("open_quicklink", { id: entry.id, argument: entry.argument });
+    }
   } else {
-    openSettings();
+    if (entry.action === "window") await invoke("window_action", { action: entry.window });
+    else await runCommand(entry.action);
   }
+}
+
+async function runCommand(action: CommandAction) {
+  if (action === "notes") await enterChat(null);
+  else if (action === "code") await enterCode();
+  else if (action === "kill_process") changeMode("processes");
+  else if (action === "clipboard") changeMode("clipboard");
+  else if (action === "snippets") changeMode("snippets");
+  else if (action === "dictations") {
+    dictations = await invoke<DictationView[]>("dictation_history");
+    changeMode("dictations");
+  } else if (action === "paste_dictation") {
+    delivered(await invoke<boolean>("use_dictation", { id: null, original: false, paste: true }));
+  } else openSettings();
+}
+
+/** After a paste: the desktop hid the panel, or it could only copy and says why. */
+function delivered(pasted: boolean) {
+  if (!pasted) {
+    launcherStatus.textContent = "Copied. To paste directly, allow Accio under System Settings → Privacy & Security → Accessibility.";
+  }
+}
+
+async function copy(text: string, what: string) {
+  await invoke("copy_text", { text });
+  launcherStatus.textContent = `Copied ${what}`;
+}
+
+/** Searches again and keeps the selection where it was, after a result changed or went away. */
+async function refreshResults() {
+  const at = selected;
+  searchLauncher();
+  await pendingSearch;
+  if (entries.length) selectResult(Math.min(at, entries.length - 1));
+}
+
+async function perform(entry: Entry, id: Action["id"]) {
+  if (id === "primary") return activate(entry);
+  if (id === "edit_snippets" || id === "edit_quicklinks") {
+    return invoke("open_settings", { section: id === "edit_snippets" ? "Snippets" : "Quicklinks" });
+  }
+  if ("path" in entry) {
+    if (id === "reveal") await invoke("reveal_path", { path: entry.path });
+    else if (id === "copy_path") await copy(entry.path, "path");
+    else if (id === "copy_name") await copy(entry.title, "name");
+    else if (id === "quit") {
+      await invoke("quit_app", { path: entry.path });
+      launcherStatus.textContent = `Asked ${entry.title} to quit`;
+    }
+  } else if (entry.kind === "clip") {
+    const change = id === "pin" ? { kind: "pin", pinned: !entry.pinned } : { kind: id === "save_snippet" ? "snippet" : id };
+    await invoke("clipboard_change", { id: entry.id, change });
+    if (id === "pin" || id === "delete") await refreshResults();
+    else launcherStatus.textContent = id === "copy" ? "Copied" : "Saved to Snippets";
+  } else if (entry.kind === "dictation") {
+    if (id === "paste_original") {
+      delivered(await invoke<boolean>("use_dictation", { id: entry.id, original: true, paste: true }));
+    } else if (id === "copy") {
+      await invoke("use_dictation", { id: entry.id, original: false, paste: false });
+      launcherStatus.textContent = "Copied";
+    } else {
+      await invoke("change_dictation", { id: entry.id, change: id === "delete" ? "delete" : "snippet" });
+      if (id === "delete") {
+        dictations = dictations.filter((dictation) => dictation.id !== entry.id);
+        await refreshResults();
+      } else launcherStatus.textContent = "Saved to Snippets";
+    }
+  } else if (entry.kind === "snippet" && id === "copy") {
+    await invoke("use_snippet", { id: entry.id, paste: false });
+    launcherStatus.textContent = "Copied";
+  } else if (entry.kind === "quicklink" && id === "copy") {
+    await copy(entry.url.replace(QUERY, encodeURIComponent(entry.argument.trim())), "link");
+  } else if (entry.kind === "calculator" && id === "paste") {
+    delivered(await invoke<boolean>("paste_text", { text: entry.title }));
+  }
+}
+
+function runAction(entry: Entry, action: Action) {
+  closeActions();
+  void perform(entry, action.id).catch(launcherError);
+}
+
+function closeActions() {
+  if (!menu) return;
+  menu = undefined;
+  actionsMenu.hidden = true;
+  actionsMenu.replaceChildren();
+  actionsButton.setAttribute("aria-expanded", "false");
+}
+
+function highlightAction(index: number) {
+  if (!menu) return;
+  menu.index = (index + menu.actions.length) % menu.actions.length;
+  for (const [at, item] of Array.from(actionsMenu.children).entries()) item.toggleAttribute("data-active", at === menu.index);
+}
+
+/** Opens the action menu for the selected result. */
+function openActions() {
+  const entry = entries[selected];
+  if (mode === "chat" || !entry) return;
+  const actions = actionsFor(entry);
+  menu = { entry, actions, index: 0 };
+  actionsMenu.replaceChildren(...actions.map((action, index) => {
+    const item = element("button", "action");
+    item.type = "button";
+    item.tabIndex = -1;
+    item.setAttribute("role", "menuitem");
+    const keys = element("span", "keys");
+    keys.append(...Array.from(action.keys ?? "", (key) => element("kbd", "", key)));
+    item.append(glyph(action.glyph, 15), element("span", "", action.title), keys);
+    item.addEventListener("mousedown", (event) => event.preventDefault());
+    item.addEventListener("mousemove", () => highlightAction(index));
+    item.addEventListener("click", () => runAction(entry, action));
+    return item;
+  }));
+  actionsMenu.hidden = false;
+  actionsButton.setAttribute("aria-expanded", "true");
+  highlightAction(0);
 }
 
 async function launchShortcut(query: string) {
@@ -621,6 +825,7 @@ submit.addEventListener("click", (event) => {
   }
 });
 input.addEventListener("input", () => {
+  closeActions();
   if (mode !== "chat") searchLauncher();
   else if (/^[#\/]/.test(input.value)) {
     const query = input.value;
@@ -643,6 +848,45 @@ input.addEventListener("keydown", (event) => {
     cancelAnswer();
     form.requestSubmit();
   }
+});
+// The action menu and action shortcuts see keys first, before the input and the form.
+document.addEventListener("keydown", (event) => {
+  if (mode === "chat") return;
+  const handled = () => { event.preventDefault(); event.stopPropagation(); };
+  if (menu) {
+    if (event.key === "Escape") { handled(); closeActions(); return; }
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      handled();
+      highlightAction(menu.index + (event.key === "ArrowDown" ? 1 : -1));
+      return;
+    }
+    if (event.key === "Enter" && !event.metaKey && !event.ctrlKey) {
+      handled();
+      if (!event.repeat) runAction(menu.entry, menu.actions[menu.index]);
+      return;
+    }
+  }
+  if (!event.metaKey && !event.ctrlKey) return;
+  if (pressed("⌘K", event)) {
+    handled();
+    if (menu) closeActions();
+    else openActions();
+    return;
+  }
+  const entry = entries[selected];
+  const action = entry && actionsFor(entry).slice(1).find(({ keys }) => keys && pressed(keys, event));
+  if (action) {
+    handled();
+    if (!event.repeat) runAction(entry, action);
+  }
+}, true);
+document.addEventListener("mousedown", (event) => {
+  if (menu && event.target instanceof Node && !actionsMenu.contains(event.target) && !actionsButton.contains(event.target)) closeActions();
+});
+actionsButton.addEventListener("mousedown", (event) => event.preventDefault());
+actionsButton.addEventListener("click", () => {
+  if (menu) closeActions();
+  else openActions();
 });
 document.querySelector("#settings")!.addEventListener("click", openSettings);
 resetButton.addEventListener("click", () => reset(true));
@@ -711,6 +955,15 @@ void Promise.all([
     document.querySelector<HTMLElement>("#drop-overlay")!.hidden = true;
     if (options.reset_minutes > 0 && hiddenMs > options.reset_minutes * 60_000) reset();
     changeMode("launcher");
+  }),
+  // A hotkey for a command. Pressing it again while that command is open closes the panel.
+  listen<{ command: CommandAction; fresh: boolean }>("panel://command", ({ payload: { command, fresh } }) => {
+    const opens = {
+      clipboard: "clipboard", snippets: "snippets", dictations: "dictations", kill_process: "processes",
+      notes: "chat", code: "chat", settings: "", paste_dictation: "", window: "",
+    }[command];
+    if (!fresh && mode === opens) void invoke("hide_panel").catch(launcherError);
+    else void runCommand(command).catch(launcherError);
   }),
   listen<RequestEvent & { hits: Citation[]; retrieval_ms: number; provider: string; answer_locale: string | null }>("answer://meta", ({ payload }) => {
     if (!current || payload.request_id !== current.id) return;

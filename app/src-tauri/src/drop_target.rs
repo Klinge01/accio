@@ -41,7 +41,7 @@ pub fn drop_paths(app: &AppHandle, paths: Vec<PathBuf>, origin: Origin) {
                         let app = app.clone();
                         move || {
                             mark_hud(&app);
-                            let _ = hud.emit("drop://message", &message);
+                            let _ = hud.emit_to("drop-hud", "drop://message", &message);
                             let _ = hud.show();
                             hide_hud_after(&app, std::time::Duration::from_secs(4));
                         }
@@ -215,7 +215,7 @@ mod macos {
                 ));
             }
             mark_hud(app);
-            let _ = hud.emit("drop://message", "Drop to ingest");
+            let _ = hud.emit_to("drop-hud", "drop://message", "Drop to ingest");
             let _ = hud.show();
         }
     }

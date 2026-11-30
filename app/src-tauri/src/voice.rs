@@ -127,6 +127,12 @@ mod native {
             rate: u32,
             text: *const c_char,
         );
+        fn accio_voice_record(
+            id: u64,
+            limit: f64,
+            callback: extern "C" fn(u64, i32, *const c_char),
+            audio: extern "C" fn(u64, *const f32, usize, u32, bool),
+        );
         fn accio_voice_finish(id: u64);
         fn accio_voice_cancel();
         fn accio_voice_authorizing() -> bool;
@@ -237,6 +243,15 @@ mod native {
         unsafe { accio_voice_start(id, locale.as_ptr(), hands_free, mlx, event, audio) }
     }
 
+    pub fn record(
+        id: u64,
+        limit: Duration,
+        event: extern "C" fn(u64, i32, *const c_char),
+        audio: extern "C" fn(u64, *const f32, usize, u32, bool),
+    ) {
+        unsafe { accio_voice_record(id, limit.as_secs_f64(), event, audio) }
+    }
+
     pub fn finish(id: u64) {
         unsafe { accio_voice_finish(id) }
     }
@@ -259,6 +274,13 @@ mod native {
     use super::*;
     pub fn start(app: &AppHandle, id: u64, _: &CStr, _: bool, _: bool) {
         emit(app, id, "error", "Voice chat requires macOS.".into(), None);
+    }
+    pub fn record(
+        _: u64,
+        _: Duration,
+        _: extern "C" fn(u64, i32, *const c_char),
+        _: extern "C" fn(u64, *const f32, usize, u32, bool),
+    ) {
     }
     pub fn finish(_: u64) {}
     pub fn cancel() {}
@@ -378,9 +400,56 @@ pub fn authorizing() -> bool {
     native::authorizing()
 }
 
-pub fn dismiss(app: &AppHandle) {
+/// Dictation into other apps shares the microphone with the panel's voice input: one
+/// capture at a time, each ended through its own callbacks. Main thread only.
+pub fn record(
+    app: &AppHandle,
+    id: u64,
+    limit: Duration,
+    event: extern "C" fn(u64, i32, *const c_char),
+    audio: extern "C" fn(u64, *const f32, usize, u32, bool),
+) {
     app.state::<AppState>().voice.cancel_capture();
+    native::record(id, limit, event, audio);
+}
+
+/// An id for the next capture, unique across the panel's voice input and dictation.
+pub fn next_id(app: &AppHandle) -> u64 {
+    app.state::<AppState>().voice.next()
+}
+
+pub fn finish_recording(id: u64) {
+    native::finish(id);
+}
+
+pub fn cancel_recording() {
     native::cancel();
+}
+
+/// Frees the speech models that nothing has used for `after`. The next dictation or
+/// spoken answer loads its model again, which takes about two seconds.
+pub fn unload_idle_models(state: &AppState, after: Duration) {
+    state.voice.stt.unload_if_idle(after);
+    state.voice.tts.unload_if_idle(after);
+}
+
+/// The local speech model, shared with the panel's voice input.
+pub fn speech_worker(state: &AppState) -> &VoiceWorker {
+    &state.voice.stt
+}
+
+/// Ends the panel's capture. A dictation into another app uses the same microphone
+/// bridge and is not the panel's to end.
+fn cancel_panel_capture(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    state.voice.cancel_capture();
+    if !state.dictation.active() {
+        native::cancel();
+    }
+}
+
+pub fn dismiss(app: &AppHandle) {
+    cancel_panel_capture(app);
     stop(app, None);
     if let Some(window) = app.get_webview_window("panel") {
         let _ = window.emit_to("panel", "voice://dismissed", ());
@@ -499,10 +568,7 @@ pub fn voice_finish(window: WebviewWindow, id: u64) -> Result<(), String> {
 
 #[tauri::command]
 pub fn voice_cancel(window: WebviewWindow) -> Result<(), String> {
-    on_panel(window, |window| {
-        window.state::<AppState>().voice.cancel_capture();
-        native::cancel();
-    })
+    on_panel(window, |window| cancel_panel_capture(window.app_handle()))
 }
 
 #[tauri::command]

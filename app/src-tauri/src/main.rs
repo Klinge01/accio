@@ -1,16 +1,25 @@
-mod app_shortcuts;
+mod actions;
+mod clipboard;
 mod commands;
+mod desktop;
 mod diagnostics;
+mod dictation;
 mod drop_target;
+mod hotkeys;
 mod icons;
 mod launcher;
+mod library;
 mod panel;
+mod paste;
 mod processes;
+mod quicklinks;
 mod settings;
+mod snippets;
 mod state;
 mod tray;
 mod voice;
 mod voice_worker;
+mod window;
 
 use accio_core::{
     code::CodeService, config::Config, engine::Engine, ingest::IngestManager, lang::Lang,
@@ -115,8 +124,29 @@ fn main() {
             launcher::launcher_search,
             launcher::launcher_open,
             launcher::copy_calculation,
-            app_shortcuts::choose_shortcut_app,
-            app_shortcuts::set_app_shortcut,
+            hotkeys::choose_hotkey_target,
+            hotkeys::set_hotkey,
+            actions::reveal_path,
+            actions::copy_text,
+            actions::paste_text,
+            actions::quit_app,
+            actions::request_accessibility,
+            clipboard::clipboard_search,
+            clipboard::clipboard_paste,
+            clipboard::clipboard_change,
+            clipboard::clear_clipboard,
+            snippets::save_snippet,
+            snippets::delete_snippet,
+            snippets::use_snippet,
+            quicklinks::save_quicklink,
+            quicklinks::delete_quicklink,
+            quicklinks::open_quicklink,
+            settings::take_settings_section,
+            settings::dictation_status,
+            dictation::dictation_history,
+            dictation::use_dictation,
+            dictation::change_dictation,
+            window::window_action,
             processes::search_processes,
             processes::kill_process,
             settings::panel_options,
@@ -185,7 +215,34 @@ fn main() {
                 diagnostics::log(&engine.config().home, &format!("Loading launcher choices: {error:#}"));
                 launcher::Launcher::default()
             });
+            let log = |what: &str, error: anyhow::Error| {
+                diagnostics::log(&engine.config().home, &format!("Loading {what}: {error:#}"));
+            };
+            let snippets = library::Library::load(engine.store(), snippets::SETTING, Vec::new)
+                .unwrap_or_else(|error| {
+                    log("snippets", error);
+                    library::Library::with(snippets::SETTING, Vec::new())
+                });
+            let quicklinks = quicklinks::load(engine.store()).unwrap_or_else(|error| {
+                log("quicklinks", error);
+                library::Library::with(quicklinks::SETTING, quicklinks::starters())
+            });
+            let dictations = library::Library::load(engine.store(), dictation::SETTING, Vec::new)
+                .unwrap_or_else(|error| {
+                    log("dictation history", error);
+                    library::Library::with(dictation::SETTING, Vec::new())
+                });
+            let clipboard = clipboard::History::new(engine.config().home.join("clipboard.json"));
+            if preferences.clipboard_history {
+                clipboard.start();
+            }
             app.manage(AppState {
+                dictation: dictation::Dictation::new(dictations),
+                clipboard,
+                snippets,
+                quicklinks,
+                settings_section: Mutex::new(None),
+                windows: Default::default(),
                 engine,
                 launcher,
                 ingest,
@@ -206,7 +263,10 @@ fn main() {
                     format!("Registering the panel shortcut: {error}"),
                 );
             }
-            app_shortcuts::restore(app.handle());
+            hotkeys::restore(app.handle());
+            dictation::restore(app.handle());
+            window::restore(app.handle());
+            snippets::sync(app.handle());
             let handle = app.handle().clone();
             warm_models(handle.clone());
             tauri::async_runtime::spawn(async move {
@@ -217,7 +277,14 @@ fn main() {
                         _ = apps_refresh.tick() => launcher::refresh_apps(&handle).await,
                         _ = idle_check.tick() => {
                             let state = handle.state::<AppState>();
-                            if state.preferences.lock().unwrap().eco_mode {
+                            let eco_mode = state.preferences.lock().unwrap().eco_mode;
+                            // Speech models reload while the user is still speaking, so
+                            // they are never worth keeping in memory all day.
+                            if !state.dictation.active() {
+                                let idle = if eco_mode { MODEL_RELEASE_AFTER } else { MODEL_HELPER_STOP_AFTER };
+                                voice::unload_idle_models(&state, idle);
+                            }
+                            if eco_mode {
                                 let embedder = embedder.clone();
                                 let handle = handle.clone();
                                 let _ = tokio::task::spawn_blocking(move || {
@@ -293,6 +360,14 @@ fn main() {
                 }
             }
         })
-        .run(tauri::generate_context!())
-        .expect("starting accio");
+        .build(tauri::generate_context!())
+        .expect("starting accio")
+        .run(|app, event| {
+            // Leave an empty write-ahead log behind, so the next launch has none to replay.
+            if let tauri::RunEvent::Exit = event
+                && let Some(state) = app.try_state::<AppState>()
+            {
+                let _ = state.engine.store().checkpoint();
+            }
+        });
 }

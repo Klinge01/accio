@@ -29,6 +29,13 @@ pub struct AppState {
     pub hidden_at: Mutex<Option<Instant>>,
     pub tray: Mutex<TrayState>,
     pub voice: crate::voice::VoiceState,
+    pub clipboard: Arc<crate::clipboard::History>,
+    pub dictation: crate::dictation::Dictation,
+    pub snippets: crate::library::Library<crate::snippets::Snippet>,
+    pub quicklinks: crate::library::Library<crate::quicklinks::Quicklink>,
+    /// The section the settings window should open on, set by whoever asked for it.
+    pub settings_section: Mutex<Option<String>>,
+    pub windows: crate::window::Windows,
 }
 
 impl AppState {

@@ -42,6 +42,20 @@ const glyphs = {
   database: '<ellipse cx="12" cy="6.5" rx="7" ry="3"/>'
     + '<path d="M5 6.5v11c0 1.7 3.1 3 7 3s7-1.3 7-3v-11M5 12c0 1.7 3.1 3 7 3s7-1.3 7-3"/>',
   back: '<path d="M10.5 6.5 5 12l5.5 5.5M5.5 12H19"/>',
+  clipboard: '<path d="M9 5H7.5A1.5 1.5 0 0 0 6 6.5v12A1.5 1.5 0 0 0 7.5 20h9a1.5 1.5 0 0 0 1.5-1.5v-12A1.5 1.5 0 0 0 16.5 5H15"/>'
+    + '<rect x="9" y="3.2" width="6" height="3.6" rx="1.2"/><path d="M9.5 11.5h5M9.5 15h3"/>',
+  text: '<path d="M4.5 7h8M4.5 12h5.5M4.5 17h7.5"/><path d="M17.5 5.5v13M15.5 5.5h4M15.5 18.5h4"/>',
+  link: '<path d="M10.5 13.5a3.6 3.6 0 0 0 5.1 0l3-3a3.6 3.6 0 0 0-5.1-5.1l-1.2 1.2"/>'
+    + '<path d="M13.5 10.5a3.6 3.6 0 0 0-5.1 0l-3 3a3.6 3.6 0 0 0 5.1 5.1l1.2-1.2"/>',
+  pin: '<path d="M9 4.5h6l-1 5 3 3.5H7l3-3.5Z"/><path d="M12 13v6.5"/>',
+  trash: '<path d="M5 7h14M10 7V5a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v2M7 7l.8 11.5a1.5 1.5 0 0 0 1.5 1.5h5.4a1.5 1.5 0 0 0 1.5-1.5L17 7'
+    + 'M10.5 11v5M13.5 11v5"/>',
+  copy: '<rect x="8.5" y="8.5" width="11" height="11" rx="2.2"/>'
+    + '<path d="M15.5 8.5V6.7a2.2 2.2 0 0 0-2.2-2.2H6.7a2.2 2.2 0 0 0-2.2 2.2v6.6a2.2 2.2 0 0 0 2.2 2.2h1.8"/>',
+  power: '<path d="M12 4v7"/><path d="M7.2 7.2a7 7 0 1 0 9.6 0"/>',
+  mic: '<rect x="9" y="3" width="6" height="11.5" rx="3"/><path d="M5.5 11v1a6.5 6.5 0 0 0 13 0v-1M12 18.5v2.5M9 21h6"/>',
+  window: '<rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M12 5v14M12 12h8.5"/>',
+  open: '<path d="M9 5H6.5A1.5 1.5 0 0 0 5 6.5v11A1.5 1.5 0 0 0 6.5 19h11a1.5 1.5 0 0 0 1.5-1.5V15M13 5h6v6M19 5l-8 8"/>',
 } as const;
 
 export type Glyph = keyof typeof glyphs;
@@ -76,10 +90,18 @@ export interface IconEntry {
   kind: string;
   path?: string;
   action?: string;
+  /** The application a clipboard item was copied in. */
+  app?: string | null;
 }
 
-const commandGlyphs: Record<string, Glyph> = { notes: "notes", code: "code", settings: "gear", kill_process: "stop" };
-const kindGlyphs: Record<string, Glyph> = { app: "app", file: "file", repo: "branch", calculator: "calculator", process: "pulse" };
+const commandGlyphs: Record<string, Glyph> = {
+  notes: "notes", code: "code", settings: "gear", kill_process: "stop", clipboard: "clipboard", snippets: "text",
+  dictations: "wave", paste_dictation: "mic", window: "window",
+};
+const kindGlyphs: Record<string, Glyph> = {
+  app: "app", file: "file", repo: "branch", calculator: "calculator", process: "pulse",
+  clip: "clipboard", snippet: "text", quicklink: "link", dictation: "mic",
+};
 
 /** The drawn glyph for a result. Unknown kinds and commands get the Accio spark. */
 export function entryGlyph(entry: IconEntry): Glyph {
@@ -89,6 +111,7 @@ export function entryGlyph(entry: IconEntry): Glyph {
 const sectionGlyphs: Record<string, Glyph> = {
   Model: "spark", Sources: "folder", Profiles: "layers", Launcher: "bar", Search: "sliders",
   "Shortcut & panel": "keyboard", Voice: "wave", Privacy: "shield", Data: "database",
+  Snippets: "text", Quicklinks: "link", Windows: "window",
 };
 
 export function sectionGlyph(section: string): Glyph {
@@ -137,5 +160,6 @@ export function pathIcon(path: string, fallback: Glyph) {
 export function decorateResult(row: HTMLElement, entry: IconEntry) {
   row.dataset.kind = entry.kind;
   if (entry.path) row.title = entry.path;
-  row.prepend(entry.path ? pathIcon(entry.path, entryGlyph(entry)) : tile(entryGlyph(entry)));
+  const source = entry.path ?? entry.app;
+  row.prepend(source ? pathIcon(source, entryGlyph(entry)) : tile(entryGlyph(entry)));
 }

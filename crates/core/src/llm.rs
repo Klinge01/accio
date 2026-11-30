@@ -147,6 +147,16 @@ pub struct Groq {
     model: String,
     base_url: String,
     provider: Provider,
+    /// Sent with requests when set; otherwise the provider's default applies.
+    temperature: Option<f32>,
+}
+
+/// What a speech model heard.
+#[derive(Debug)]
+pub struct Transcript {
+    pub text: String,
+    /// The model's own estimate that the audio held no speech, when it reports one.
+    pub no_speech: f32,
 }
 
 #[derive(Debug, Default, serde::Serialize)]
@@ -182,7 +192,68 @@ impl Groq {
             model,
             base_url: provider.api_url().into(),
             provider,
+            temperature: None,
         }
+    }
+
+    pub fn provider(&self) -> Provider {
+        self.provider
+    }
+
+    pub fn has_key(&self) -> bool {
+        self.api_key.is_some()
+    }
+
+    pub fn with_temperature(&self, temperature: f32) -> Self {
+        Self {
+            temperature: Some(temperature),
+            ..self.clone()
+        }
+    }
+
+    /// Speech to text on an OpenAI-compatible endpoint. `audio` is a whole file, `hint`
+    /// a list of names and terms for the model to spell right.
+    pub async fn transcribe(
+        &self,
+        audio: Vec<u8>,
+        content_type: &str,
+        model: &str,
+        language: Option<&str>,
+        hint: Option<&str>,
+    ) -> Result<Transcript> {
+        let label = self.provider.label();
+        let boundary = format!("accio-{}", blake3::hash(&audio[..audio.len().min(4096)]).to_hex());
+        let hint = hint.map(|hint| hint.replace(['\r', '\n'], " "));
+        let mut fields = vec![("model", model), ("response_format", "verbose_json"), ("temperature", "0")];
+        fields.extend(language.map(|language| ("language", language)));
+        fields.extend(hint.as_deref().map(|hint| ("prompt", hint)));
+        let body = upload(&boundary, &fields, &audio, content_type);
+        drop(audio);
+        let response = self
+            .authenticate(self.client.post(format!("{}/audio/transcriptions", self.base_url)))?
+            .header("Content-Type", format!("multipart/form-data; boundary={boundary}"))
+            .timeout(Duration::from_secs(20))
+            .body(body)
+            .send()
+            .await
+            .with_context(|| format!("{label} transcription request failed"))?;
+        let status = response.status();
+        let reply = response.text().await.unwrap_or_default();
+        let value: Value = serde_json::from_str(&reply).unwrap_or(Value::Null);
+        if !status.is_success() {
+            let error = value
+                .pointer("/error/message")
+                .and_then(Value::as_str)
+                .unwrap_or_else(|| status.canonical_reason().unwrap_or("request failed"));
+            bail!("{label} {}: {error}", status.as_u16());
+        }
+        Ok(Transcript {
+            text: value["text"].as_str().context("transcription reply has no text")?.trim().to_owned(),
+            no_speech: value
+                .pointer("/segments/0/no_speech_prob")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0) as f32,
+        })
     }
 
     pub fn label(&self) -> &'static str {
@@ -300,6 +371,9 @@ impl Groq {
         if self.provider == Provider::Groq && self.model.starts_with("openai/gpt-oss-") {
             request["reasoning_effort"] = json!("low");
             request["include_reasoning"] = json!(false);
+        }
+        if let Some(temperature) = self.temperature {
+            request["temperature"] = json!(temperature);
         }
         let request = self
             .authenticate(self.client.post(format!("{}/{endpoint}", self.base_url)))?
@@ -453,6 +527,24 @@ impl Groq {
     }
 }
 
+/// A multipart form with text `fields` and one audio file.
+fn upload(boundary: &str, fields: &[(&str, &str)], audio: &[u8], content_type: &str) -> Vec<u8> {
+    let mut body = Vec::with_capacity(audio.len() + 1024);
+    for (name, value) in fields {
+        body.extend_from_slice(
+            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").as_bytes(),
+        );
+    }
+    // The service picks its decoder by the file name's extension.
+    let extension = content_type.rsplit('/').next().unwrap_or("wav");
+    body.extend_from_slice(
+        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"dictation.{extension}\"\r\nContent-Type: {content_type}\r\n\r\n").as_bytes(),
+    );
+    body.extend_from_slice(audio);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    body
+}
+
 impl AnswerProvider for Groq {
     async fn stream(
         &self,
@@ -578,6 +670,37 @@ mod tests {
                 SseEvent::Done,
             ]
         );
+    }
+
+    #[test]
+    fn an_upload_names_its_file_by_type_so_the_service_can_decode_it() {
+        let body = upload("b", &[("model", "whisper"), ("prompt", "Accio")], b"AUDIO", "audio/flac");
+        let text = String::from_utf8(body).unwrap();
+        assert_eq!(
+            text,
+            concat!(
+                "--b\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nwhisper\r\n",
+                "--b\r\nContent-Disposition: form-data; name=\"prompt\"\r\n\r\nAccio\r\n",
+                "--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"dictation.flac\"\r\n",
+                "Content-Type: audio/flac\r\n\r\nAUDIO\r\n--b--\r\n",
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn transcription_reads_text_and_the_models_doubt() -> Result<()> {
+        let heard = canned("200 OK", "application/json", r#"{"text":" Thank you. ","segments":[{"no_speech_prob":0.62}]}"#)
+            .await?
+            .transcribe(b"AUDIO".to_vec(), "audio/flac", "whisper-large-v3-turbo", Some("en"), Some("Accio"))
+            .await?;
+        assert_eq!(heard.text, "Thank you.");
+        assert!((heard.no_speech - 0.62).abs() < 1e-6);
+        let refused = canned("400 Bad Request", "application/json", r#"{"error":{"message":"file must be audio"}}"#)
+            .await?
+            .transcribe(b"AUDIO".to_vec(), "audio/flac", "whisper-large-v3-turbo", None, None)
+            .await;
+        assert_eq!(refused.unwrap_err().to_string(), "Groq 400: file must be audio");
+        Ok(())
     }
 
     async fn canned(status: &str, content_type: &str, body: &str) -> Result<Groq> {
