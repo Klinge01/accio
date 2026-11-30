@@ -153,9 +153,14 @@ pub fn scan(root: &Path, ignore_globs: &[String], kind: SourceKind) -> Result<Ve
         );
     }
     let globs = globs.build()?;
+    // Ignore files count in plain folders too, which `require_git(false)` gives. Inside a
+    // git repository the walker must look for `.git` instead: only then does it stop at
+    // the repository's top folder, as git does. Otherwise the ignore file of an outer
+    // repository would hide the files of a checkout nested in it.
+    let in_repository = root.ancestors().any(|folder| folder.join(".git").exists());
     let mut builder = WalkBuilder::new(&root);
     builder
-        .require_git(false)
+        .require_git(in_repository)
         .hidden(true)
         .follow_links(false)
         .filter_entry(move |entry| {
@@ -323,6 +328,42 @@ fn volume_identity(path: &Path) -> Result<String> {
 mod tests {
     use super::*;
     use std::{cell::Cell, fs};
+
+    #[test]
+    fn an_outer_repository_does_not_hide_the_files_of_a_nested_one() -> Result<()> {
+        // A workspace repository that ignores everything but Markdown, with a checkout of
+        // another repository inside it.
+        let outer = tempfile::tempdir()?;
+        let repo = outer.path().join("apps/bridge");
+        fs::create_dir_all(outer.path().join(".git"))?;
+        fs::create_dir_all(repo.join(".git"))?;
+        fs::create_dir_all(repo.join("models"))?;
+        fs::create_dir_all(repo.join("build"))?;
+        for (path, content) in [
+            (".gitignore", "*\n!*/\n!**/*.md\napps/bridge/\n"),
+            ("apps/bridge/.gitignore", "build/\n"),
+            ("apps/bridge/app.py", ""),
+            ("apps/bridge/models/lead.py", ""),
+            ("apps/bridge/build/out.py", ""),
+            ("apps/bridge/CONTEXT.md", ""),
+        ] {
+            fs::write(outer.path().join(path), content)?;
+        }
+        let names = |root: &Path| -> Result<Vec<String>> {
+            let base = root.canonicalize()?;
+            Ok(scan(root, &[], SourceKind::Code)?
+                .into_iter()
+                .map(|entry| entry.path.strip_prefix(&base).unwrap().to_string_lossy().into_owned())
+                .collect())
+        };
+        // The repository's own ignore file counts; the workspace's does not.
+        assert_eq!(names(&repo)?, ["CONTEXT.md", "app.py", "models/lead.py"]);
+        // A folder inside the repository still follows the repository's rules.
+        fs::create_dir_all(repo.join("models/build"))?;
+        fs::write(repo.join("models/build/gen.py"), "")?;
+        assert_eq!(names(&repo.join("models"))?, ["lead.py"]);
+        Ok(())
+    }
 
     #[test]
     fn scan_filters_ext_hidden_gitignore_globs() -> Result<()> {
