@@ -4,7 +4,8 @@
 #   - accio-mcp (Contents/MacOS/accio-mcp) for coding agents,
 #   - the Python helper project (Contents/Resources/ingest), which the app runs with
 #     uv on the user's Mac; uv keeps its environment in Accio's data folder.
-# The bundle is ad-hoc signed, not notarized.
+# The bundle is signed with the local certificate from scripts/setup-signing.sh if there is
+# one, ad hoc otherwise. It is not notarized.
 #
 #   scripts/package-macos.sh            # app and DMG
 #   scripts/package-macos.sh --no-dmg   # app only (local installs)
@@ -27,8 +28,14 @@ mkdir -p "$ingest"
 cp ingest/pyproject.toml ingest/uv.lock "$ingest/"
 rsync -a --exclude __pycache__ --exclude '*.pyc' ingest/src "$ingest/"
 # Adding files invalidated the bundle's signature; Apple Silicon needs a valid one.
-codesign --force --sign - "$app/Contents/MacOS/accio-mcp"
-codesign --force --sign - --entitlements app/src-tauri/Entitlements.plist "$app"
+# With the certificate from scripts/setup-signing.sh, macOS keeps the app's permissions
+# from one build to the next. Without it the signature is ad hoc and they are asked again.
+identity="Accio Local Signing"
+if ! security find-certificate -c "$identity" >/dev/null 2>&1; then
+  identity=-
+fi
+codesign --force --sign "$identity" "$app/Contents/MacOS/accio-mcp"
+codesign --force --sign "$identity" --entitlements app/src-tauri/Entitlements.plist "$app"
 codesign --verify --deep --strict "$app"
 
 if [[ "${1:-}" != "--no-dmg" ]]; then
