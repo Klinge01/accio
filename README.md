@@ -133,7 +133,8 @@ result. **⌘,** opens Settings.
 |---|---|
 | `good` or `/good` | Find and open installed apps |
 | `#quarterly report` | Find a file or folder by filename |
-| `(72 + 18) / 3` or `15% of 60` | Calculate locally. Return copies the result |
+| `~/Documents/report.pdf` or `/Applications` | Open a path. A file opens in its app, a folder in a new Finder window. **Tab** completes the selected suggestion |
+| `320.74 + 20%` or `30.11.2026 + 5 days` | [Calculate](#calculator) locally. Return copies the result |
 | `gh tauri` | Open a quicklink: here, a GitHub search for "tauri" |
 | `Clipboard History` | Find text you copied earlier. Return pastes it where you were typing |
 | `Snippets`, or a snippet's name | Paste a saved piece of text |
@@ -152,6 +153,15 @@ sources or ingesting file contents.
 
 After you open a result, Accio remembers the choice locally for the same search. For
 example, open Goodnotes from the results for `good` and it appears first the next time.
+This holds for commands, snippets and quicklinks too: open Accio Settings from the results
+for `sett` and it is first from then on.
+
+A path starts with `/` or `~`. While you type it, Accio lists what the last part could
+become, folders first; **Tab** writes the selected one into the bar, so you can walk down
+folder by folder. A path pasted from a terminal works as it is, with quotes or `\ ` for
+spaces. To open a folder in a window of its own every time, Accio asks Finder directly, and
+macOS asks once whether Accio may control Finder. Without that permission the folder still
+opens, in a window Finder picks.
 
 ### Actions
 
@@ -165,6 +175,27 @@ works without opening the menu.
 | Dictation | Copy (**⌘Return**), paste as heard (**⌘⇧Return**), save as snippet (**⌘S**), delete (**⌃X**) |
 | Snippet or quicklink | Copy (**⌘Return**), edit in Settings |
 | Calculation | Paste the result (**⌘Return**) |
+
+### Calculator
+
+Type a calculation and the result is the first row. It is worked out on your Mac. A comma
+works as the decimal separator too, so `320,74` is `320.74`; in a function, separate the
+arguments with `;` or a comma and a space.
+
+| Type | Result |
+|---|---|
+| `(72 + 18) / 3`, `2^10`, `sqrt(2)`, `round(3.456; 2)` | Arithmetic, with `pi`, `e`, `min`, `max`, `abs`, `floor`, `ceil`, `ln`, `log`, `sin`, `cos`, `tan` |
+| `320.74 + 20%`, `200 - 15%`, `15% of 60`, `20% off 80` | Percentages of the number before them |
+| `50 is what % of 200`, `50 / 200 in %` | A share, as a percentage |
+| `30.11.2026 + 5 days`, `today + 3 weeks`, `31.1.2027 + 1 month` | A date, with its weekday. Dates are `30.11.2026`, `30.11.` or `2026-11-30` |
+| `24.12.2026 - today`, `days until 24.12.2026`, `weeks since 1.1.2026` | The time between two dates |
+| `weekday of 24.12.2026`, `week of today` | The day of the week, and the ISO week number |
+| `14:30 + 45 min`, `17:00 - 08:15`, `1h 30min + 50min` | Times of day and lengths of time |
+| `5 km in mi`, `70 kg in lb`, `20 °C in °F`, `3 GB in MB`, `1500 kWh in MWh` | Units of length, mass, temperature, time, data, volume, area, speed, energy and power |
+
+Text that only names a value, such as `42` or `today`, is searched for as usual. Put `=`
+in front to see it as a result: `= today`. Currencies are not converted, because the
+rates would have to come from the network.
 
 ### Clipboard history
 
@@ -261,6 +292,10 @@ window tools that use the same shortcuts, or both will act on each press.
 Hold **⌃⌥Space** in any app, speak, and release. Accio pastes what you said where the
 cursor is. A short tap keeps listening until you press the shortcut again, and **Esc**
 cancels. A black tab below the notch, at the top of the screen, shows what Accio is doing.
+It appears as soon as the key is understood and says "Starting microphone…" until the
+microphone is open: a fraction of a second as a rule, longer when Bluetooth headphones
+first have to switch to their microphone. Speak once it says "Listening…" and the start
+sound has played.
 
 The dictation key can also be one key held on its own: **Right Option**, **Right Command**
 or **Fn**. Such a key dictates only when nothing else is pressed with it, so Option-L still
