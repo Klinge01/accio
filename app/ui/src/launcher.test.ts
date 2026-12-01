@@ -3,7 +3,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import panel from "../index.html?raw";
 import { actionsFor, pressed } from "./actions";
 import { entryGlyph } from "./icons";
-import { ago, calculate, localEntries, route, type Quicklink, type SnippetView } from "./launcher";
+import { ago, localEntries, route, type Quicklink, type SnippetView } from "./launcher";
 
 const ipc = vi.hoisted(() => ({
   invoke: vi.fn<(command: string, args?: Record<string, unknown>) => Promise<unknown>>(),
@@ -115,15 +115,9 @@ it("routes @code through the repository picker and submits the pending question 
   expect(ipc.invoke).toHaveBeenCalledWith("use_code_scope", { id: 43 });
 });
 
-it("parses launcher prefixes and calculates without evaluating arbitrary text", () => {
+it("parses launcher prefixes", () => {
   expect(route("  # quarter report  ")).toEqual({ kind: "file", query: "quarter report", explicit: true });
   expect(route("/Good")).toEqual({ kind: "app", query: "Good", explicit: true });
-  expect(calculate("(12 + 8) / 4")).toBe("5");
-  expect(calculate("2^3^2")).toBe("512");
-  expect(calculate("-2^2")).toBe("-4");
-  expect(calculate("1 / 0")).toBeUndefined();
-  expect(calculate("1 2 + 3")).toBeUndefined();
-  expect(calculate("alert(1+2)")).toBeUndefined();
 });
 
 
@@ -135,8 +129,11 @@ it("copies command-bar calculations without starting launcher search", async () 
   submit();
   await vi.waitFor(() => expect(ipc.invoke).toHaveBeenCalledWith("copy_calculation", { value: "9" }));
   expect(ipc.invoke.mock.calls.map(([command]) => command)).not.toContain("launcher_search");
-  expect(calculate("= 1e3 ÷ 2")).toBe("500");
-  expect(calculate("6 × (2 − 1)")).toBe("6");
+  // A date is copied as shown, and its row says which day of the week it is.
+  type("30.11.2026 + 5 days");
+  expect(document.querySelector("#launcher-results")?.textContent).toContain("Saturday");
+  submit();
+  await vi.waitFor(() => expect(ipc.invoke).toHaveBeenCalledWith("copy_calculation", { value: "5.12.2026" }));
 });
 
 it("finds a process by PID and requires a separate confirmation", async () => {

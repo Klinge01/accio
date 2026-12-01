@@ -2,8 +2,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Chat, debounce, shouldShowCitations } from "./chat";
 import { actionsFor, pressed, type Action } from "./actions";
+import { calculate } from "./calculator";
 import {
-  ago, calculate, localEntries, QUERY, route, snippetEntries,
+  ago, localEntries, QUERY, route, snippetEntries,
   type Clip, type CommandAction, type DictationView, type Entry, type PathEntry, type ProcessMatch, type Quicklink,
   type SnippetView, type WindowAction,
 } from "./launcher";
@@ -204,10 +205,12 @@ function label(entry: Entry) {
   }
 }
 
-/** A row's second line: where a file is, what a snippet says, what a quicklink will look for. */
+/** A row's second line: where a file is, what a snippet says, what a quicklink will look for,
+ *  what day a calculated date falls on. */
 function detail(entry: Entry) {
   if ("path" in entry) return entry.path;
   if (entry.kind === "snippet") return entry.preview;
+  if (entry.kind === "calculator") return entry.note;
   if (entry.kind === "quicklink") return entry.argument || (entry.url.includes(QUERY) ? `${entry.keyword} …` : entry.url);
 }
 
@@ -314,7 +317,7 @@ function searchLauncher() {
   const { kind, query, explicit } = route(text);
   const computed = explicit ? undefined : calculate(query);
   const local: { exact: Entry[]; others: Entry[] } = explicit ? { exact: [], others: [] } : localEntries(query, options);
-  if (computed !== undefined) local.exact.unshift({ kind: "calculator", title: computed });
+  if (computed) local.exact.unshift({ kind: "calculator", title: computed.result, note: computed.note });
   const builtins = [...local.exact, ...local.others];
   const enabled = kind === "file" ? options.file_search : options.navigation;
   const search = computed === undefined && enabled && query.length <= 160 && (kind === "app" || query !== "");

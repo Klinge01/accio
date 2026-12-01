@@ -372,7 +372,8 @@ pub fn copy_calculation(value: String) -> Result<(), String> {
     use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
     use objc2_foundation::NSString;
 
-    if value.len() > 40 || !value.parse::<f64>().is_ok_and(f64::is_finite) {
+    // A result is a number, a date, a time or a measure: one short line.
+    if value.is_empty() || value.len() > 80 || value.chars().any(char::is_control) {
         return Err("Invalid calculation".into());
     }
     let clipboard = NSPasteboard::generalPasteboard();

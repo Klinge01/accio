@@ -24,7 +24,8 @@ export interface WindowAction { id: string; title: string }
 /** `window` is the window action a "window" command carries out. */
 export type Entry = PathEntry | { kind: "command"; title: string; action: CommandAction; window?: string }
   | { kind: "repo"; title: string; id: number }
-  | { kind: "calculator"; title: string }
+  /** `title` is the result, `note` a line about it, such as the weekday of a date. */
+  | { kind: "calculator"; title: string; note: string }
   | { kind: "process"; title: string; identity: ProcessIdentity }
   | ({ kind: "clip" } & Clip)
   | ({ kind: "dictation" } & DictationView)
@@ -114,63 +115,4 @@ export function localEntries(query: string, { snippets, quicklinks, window_actio
 export function ago(seconds: number, now = Date.now() / 1000) {
   const minutes = Math.max(0, Math.floor((now - seconds) / 60));
   return minutes < 1 ? "now" : minutes < 60 ? `${minutes} min` : minutes < 1440 ? `${Math.floor(minutes / 60)} h` : `${Math.floor(minutes / 1440)} d`;
-}
-
-/** Evaluate arithmetic only. No code evaluation or implicit token concatenation. */
-export function calculate(input: string): string | undefined {
-  if (input.length > 160) return;
-  const text = input.trim().replaceAll("×", "*").replaceAll("÷", "/").replaceAll("−", "-");
-  const explicit = text.startsWith("=");
-  let expressionText = explicit ? text.slice(1) : text;
-  if (!explicit && !/[+*/%^-]/.test(expressionText)) return;
-  const percent = /^(.+?)%\s+of\s+(.+)$/i.exec(expressionText);
-  if (percent) expressionText = `(${percent[1]}) / 100 * (${percent[2]})`;
-  const tokens = expressionText.match(/(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?|[()+*/%^-]|[^\s]/gi) ?? [];
-  let cursor = 0;
-
-  function take(token: string) {
-    if (tokens[cursor] !== token) return false;
-    cursor += 1;
-    return true;
-  }
-
-  function atom(): number {
-    if (take("(")) {
-      const value = expression();
-      return take(")") ? value : NaN;
-    }
-    const token = tokens[cursor++];
-    return token !== undefined && /^\d|^\.\d/.test(token) ? Number(token) : NaN;
-  }
-
-  function signed(): number {
-    if (take("+")) return signed();
-    if (take("-")) return -signed();
-    const base = atom();
-    return take("^") ? base ** signed() : base;
-  }
-
-  function product(): number {
-    let value = signed();
-    while (cursor < tokens.length) {
-      if (take("*")) value *= signed();
-      else if (take("/")) value /= signed();
-      else if (take("%")) value %= signed();
-      else break;
-    }
-    return value;
-  }
-
-  function expression(): number {
-    let value = product();
-    while (cursor < tokens.length) {
-      if (take("+")) value += product();
-      else if (take("-")) value -= product();
-      else break;
-    }
-    return value;
-  }
-
-  const value = expression();
-  if (cursor === tokens.length && Number.isFinite(value)) return String(Number(value.toPrecision(14)));
 }
