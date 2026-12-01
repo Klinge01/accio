@@ -38,6 +38,8 @@ pub const SETTING: &str = "dictations";
 const LIMIT: Duration = Duration::from_secs(180);
 /// A press shorter than this is a tap: keep listening until the next press.
 const TAP: Duration = Duration::from_millis(350);
+/// What the tab says while a dictation that a tap started is recording.
+const LATCHED: &str = "Listening. Press again to finish.";
 /// Cleanup that takes longer than this loses to the raw transcript.
 const CLEANUP_TIMEOUT: Duration = Duration::from_secs(8);
 const HISTORY: usize = 30;
@@ -210,6 +212,8 @@ struct Session {
     pressed: Instant,
     /// A tap started it: it runs until the next press.
     latched: bool,
+    /// The microphone is open. Until then nothing that is said is recorded.
+    live: bool,
     /// The recording arrived, so the Final event that follows is not silence.
     heard: bool,
     /// Recording is over; the text is on its way.
@@ -516,8 +520,13 @@ fn key(app: &AppHandle, pressed: bool) {
         (Some(current), false) if !current.latched && !current.working => {
             if current.pressed.elapsed() < TAP {
                 current.latched = true;
+                let live = current.live;
                 drop(session);
-                return hud(app, "Listening. Press again to finish.", true, None);
+                // Before the microphone is open, the tab goes on saying so.
+                if live {
+                    hud(app, LATCHED, true, None);
+                }
+                return;
             }
             current.id
         }
@@ -530,8 +539,9 @@ fn key(app: &AppHandle, pressed: bool) {
 
 fn begin(app: &AppHandle) {
     // The tab comes first: it is what tells the user the key was understood, and nothing
-    // before it may wait on a lock.
-    hud(app, "Listening…", true, None);
+    // before it may wait on a lock. It says "Listening" once the microphone is open, which
+    // takes seconds over Bluetooth; the bridge reports that as event 0.
+    hud(app, "Starting microphone…", false, None);
     let _ = APP.set(app.clone());
     let state = app.state::<AppState>();
     let settings = settings_of(app);
@@ -540,12 +550,12 @@ fn begin(app: &AppHandle) {
         id,
         pressed: Instant::now(),
         latched: false,
+        live: false,
         heard: false,
         working: false,
         cancel: CancellationToken::new(),
     });
     watch_escape(app, true);
-    cue(app, c"Tink");
     voice::record(app, id, LIMIT, on_event, on_audio);
     // Get the engine ready while the user is still speaking.
     let app = app.clone();
@@ -594,19 +604,28 @@ fn end(app: &AppHandle, id: u64) -> bool {
     true
 }
 
-/// Capture events from the bridge: 2 final, 3 failed, 4 cancelled, 7 recording over.
-/// Main thread.
+/// Capture events from the bridge: 0 the microphone is open, 2 final, 3 failed,
+/// 4 cancelled, 7 recording over. Main thread.
 extern "C" fn on_event(id: u64, kind: i32, message: *const c_char) {
     let Some(app) = APP.get() else { return };
-    let (heard, working) = {
+    let (heard, working, live, latched, cancelled) = {
         let state = app.state::<AppState>();
-        let session = state.dictation.session.lock().unwrap();
-        match session.as_ref().filter(|current| current.id == id) {
-            Some(current) => (current.heard, current.working),
+        let mut session = state.dictation.session.lock().unwrap();
+        match session.as_mut().filter(|current| current.id == id) {
+            Some(current) => {
+                let live = current.live;
+                current.live |= kind == 0;
+                (current.heard, current.working, live, current.latched, current.cancel.is_cancelled())
+            }
             None => return,
         }
     };
     match kind {
+        0 => {
+            // The sound is the signal to speak, so it waits for the microphone as well.
+            cue(app, c"Tink");
+            hud(app, if latched { LATCHED } else { "Listening…" }, true, None);
+        }
         7 => {
             cue(app, c"Pop");
             hud(app, "Transcribing…", false, None);
@@ -624,7 +643,12 @@ extern "C" fn on_event(id: u64, kind: i32, message: *const c_char) {
         }
         4 if !working => {
             end(app, id);
-            hide_hud(app);
+            if live || cancelled {
+                hide_hud(app);
+            } else {
+                // Released before the microphone was open: nothing was recorded.
+                hud(app, "The microphone was not ready yet", false, Some(Duration::from_millis(2000)));
+            }
         }
         _ => {}
     }

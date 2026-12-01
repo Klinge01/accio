@@ -123,6 +123,8 @@ void accio_badge_show(const char *message, bool recording) {
       [dot.layer addAnimation:pulse forKey:@"live"];
     }
     [tab orderFrontRegardless];
+    // On screen now, not when the main thread next comes to rest.
+    [CATransaction flush];
   }
 }
 

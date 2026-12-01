@@ -105,9 +105,12 @@ uint8_t *accio_audio_flac(const float *samples, size_t count, size_t *length) {
 
 // A system alert sound by name, such as "Tink". Returns at once; the sound plays on.
 void accio_audio_cue(const char *name) {
-  @autoreleasepool {
-    NSSound *sound = [NSSound soundNamed:@(name)];
+  NSString *named = @(name);
+  // Starting the output device can take seconds, over Bluetooth for one, so the caller's
+  // thread does not wait for it.
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    NSSound *sound = [NSSound soundNamed:named];
     sound.volume = 0.5f;
     [sound play];
-  }
+  });
 }

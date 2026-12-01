@@ -47,7 +47,10 @@ fn main() {
         assert!(archived.success(), "archive the macOS bridges");
         println!("cargo:rustc-link-search=native={}", output.display());
         println!("cargo:rustc-link-lib=static=accio_native");
-        for framework in ["AppKit", "ApplicationServices", "AVFoundation", "Speech", "Foundation", "NaturalLanguage", "QuartzCore"] {
+        for framework in [
+            "AppKit", "ApplicationServices", "AudioToolbox", "AVFoundation", "CoreAudio", "Speech", "Foundation",
+            "NaturalLanguage", "QuartzCore",
+        ] {
             println!("cargo:rustc-link-lib=framework={framework}");
         }
     }

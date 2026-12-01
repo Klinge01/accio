@@ -1,12 +1,17 @@
 #import <AVFoundation/AVFoundation.h>
+#import <AudioToolbox/AudioToolbox.h>
+#import <CoreAudio/CoreAudio.h>
 #import <Speech/Speech.h>
 #import <NaturalLanguage/NaturalLanguage.h>
 #import <stdatomic.h>
+#import <time.h>
 
 typedef void (*AccioAudioEvent)(uint64_t, const float *, size_t, uint32_t, bool);
 typedef void (*AccioVoiceEvent)(uint64_t, int, const char *);
 float *accio_audio_resample(const float *samples, size_t count, uint32_t rate, size_t *converted);
 enum { Listening, Partial, Final, Failed, Cancelled, PlaybackIdle, PlaybackStarted, Finalizing };
+
+@class AccioRecorder;
 
 @interface AccioVoice : NSObject <AVSpeechSynthesizerDelegate> {
     _Atomic(double) _lastSound;
@@ -18,7 +23,10 @@ enum { Listening, Partial, Final, Failed, Cancelled, PlaybackIdle, PlaybackStart
 @property(nonatomic) BOOL dictation;
 // The longest recording kept, in seconds.
 @property(nonatomic) double limit;
-@property(nonatomic, strong) NSMutableData *samples;
+// What is recorded for the local model: mono, at `captureRate`.
+@property(nonatomic, strong) NSData *samples;
+// Records a dictation. The panel's voice input records through `engine` instead.
+@property(nonatomic, strong) AccioRecorder *recorder;
 @property(nonatomic) double captureRate;
 @property(nonatomic) double lastPartial;
 @property(nonatomic) AccioAudioEvent audioCallback;
@@ -58,6 +66,133 @@ enum { Listening, Partial, Final, Failed, Cancelled, PlaybackIdle, PlaybackStart
 
 static double now(void) { return NSProcessInfo.processInfo.systemUptime; }
 
+// One recording of the default microphone for dictation, through Core Audio's input unit.
+// AVAudioEngine is not used for it: with Bluetooth headphones its input node asks them for
+// a format change and waits three seconds for an answer that does not come.
+@interface AccioRecorder : NSObject {
+@public
+    AudioUnit _unit;
+    // Mono samples at `rate`, with room for the longest recording. Only the audio thread
+    // writes them, and `_count` says how many are complete.
+    float *_frames;
+    size_t _capacity;
+    _Atomic(size_t) _count;
+    // When the microphone last heard more than silence, on the clock of `now()`.
+    _Atomic(double) *_lastSound;
+}
+@property(nonatomic, readonly) double rate;
++ (instancetype)recorderFor:(double)seconds lastSound:(_Atomic(double) *)lastSound gone:(dispatch_block_t)gone problem:(NSString **)problem;
+- (NSData *)finish;
+@end
+
+// The audio thread: no locks, no allocation, no Objective-C messages.
+static OSStatus recorded(void *context, AudioUnitRenderActionFlags *flags, const AudioTimeStamp *time, UInt32 bus,
+                         UInt32 frames, AudioBufferList *unused) {
+    (void)bus;
+    (void)unused;
+    __unsafe_unretained AccioRecorder *recorder = (__bridge AccioRecorder *)context;
+    size_t count = atomic_load_explicit(&recorder->_count, memory_order_relaxed);
+    // Full: the time limit ends the recording.
+    if (!frames || frames > recorder->_capacity - count) return noErr;
+    float *into = recorder->_frames + count;
+    AudioBufferList list = {1, {{1, (UInt32)(frames * sizeof(float)), into}}};
+    if (AudioUnitRender(recorder->_unit, flags, time, 1, frames, &list) != noErr) return noErr;
+    float sum = 0;
+    for (UInt32 frame = 0; frame < frames; frame += 8) sum += into[frame] * into[frame];
+    if (sum / ((frames + 7) / 8) > 0.00010f) {
+        // The same clock as `now()`, read without a message send.
+        atomic_store_explicit(recorder->_lastSound, clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9, memory_order_relaxed);
+    }
+    atomic_store_explicit(&recorder->_count, count + frames, memory_order_release);
+    return noErr;
+}
+
+static const AudioObjectPropertyAddress ALIVE = {kAudioDevicePropertyDeviceIsAlive, kAudioObjectPropertyScopeGlobal,
+                                                 kAudioObjectPropertyElementMain};
+
+@implementation AccioRecorder {
+    AudioObjectID _device;
+    AudioObjectPropertyListenerBlock _watch;
+}
+
+// Opens the default microphone and records from it, for `seconds` at most. Returns nil
+// and says why in `problem` when it cannot. `gone` runs on the main thread if the
+// microphone goes away. Waits on the audio device, so not for the main thread.
++ (instancetype)recorderFor:(double)seconds lastSound:(_Atomic(double) *)lastSound gone:(dispatch_block_t)gone problem:(NSString **)problem {
+    AccioRecorder *recorder = [[AccioRecorder alloc] init];
+    recorder->_lastSound = lastSound;
+    AudioObjectPropertyAddress chosen = {kAudioHardwarePropertyDefaultInputDevice, kAudioObjectPropertyScopeGlobal,
+                                         kAudioObjectPropertyElementMain};
+    AudioObjectID device = kAudioObjectUnknown;
+    UInt32 size = sizeof(device);
+    AudioObjectGetPropertyData(kAudioObjectSystemObject, &chosen, 0, NULL, &size, &device);
+    AudioComponentDescription description = {kAudioUnitType_Output, kAudioUnitSubType_HALOutput, kAudioUnitManufacturer_Apple, 0, 0};
+    AudioComponent component = AudioComponentFindNext(NULL, &description);
+    // The unit records and does not play. Its bus 1 is the microphone.
+    UInt32 on = 1, off = 0;
+    AudioStreamBasicDescription heard = {0};
+    size = sizeof(heard);
+    if (device == kAudioObjectUnknown || !component || AudioComponentInstanceNew(component, &recorder->_unit) != noErr ||
+        AudioUnitSetProperty(recorder->_unit, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Input, 1, &on, sizeof(on)) != noErr ||
+        AudioUnitSetProperty(recorder->_unit, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Output, 0, &off, sizeof(off)) != noErr ||
+        AudioUnitSetProperty(recorder->_unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &device, sizeof(device)) != noErr ||
+        AudioUnitGetProperty(recorder->_unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 1, &heard, &size) != noErr ||
+        !heard.mSampleRate || !heard.mChannelsPerFrame) {
+        *problem = @"No usable microphone is available.";
+        return nil;
+    }
+    // Its first channel, as floats, at the microphone's own rate.
+    AudioStreamBasicDescription wanted = {heard.mSampleRate, kAudioFormatLinearPCM, kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
+                                          sizeof(float), 1, sizeof(float), 1, 32, 0};
+    SInt32 first = 0;
+    AURenderCallbackStruct callback = {recorded, (__bridge void *)recorder};
+    recorder->_rate = heard.mSampleRate;
+    recorder->_capacity = (size_t)(heard.mSampleRate * seconds);
+    // Memory this large becomes real only as the recording fills it.
+    recorder->_frames = malloc(recorder->_capacity * sizeof(float));
+    // A microphone with one channel needs no map and may refuse one.
+    AudioUnitSetProperty(recorder->_unit, kAudioOutputUnitProperty_ChannelMap, kAudioUnitScope_Output, 1, &first, sizeof(first));
+    if (!recorder->_frames ||
+        AudioUnitSetProperty(recorder->_unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 1, &wanted, sizeof(wanted)) != noErr ||
+        AudioUnitSetProperty(recorder->_unit, kAudioOutputUnitProperty_SetInputCallback, kAudioUnitScope_Global, 0, &callback, sizeof(callback)) != noErr ||
+        AudioUnitInitialize(recorder->_unit) != noErr || AudioOutputUnitStart(recorder->_unit) != noErr) {
+        *problem = @"The microphone could not start.";
+        return nil;
+    }
+    recorder->_device = device;
+    recorder->_watch = ^(UInt32 count, const AudioObjectPropertyAddress *changed) {
+        (void)count;
+        (void)changed;
+        gone();
+    };
+    AudioObjectAddPropertyListenerBlock(device, &ALIVE, dispatch_get_main_queue(), recorder->_watch);
+    return recorder;
+}
+
+// Ends the recording and hands over what was recorded, once.
+- (NSData *)finish {
+    if (_watch) AudioObjectRemovePropertyListenerBlock(_device, &ALIVE, dispatch_get_main_queue(), _watch);
+    _watch = nil;
+    if (_unit) {
+        // Once the unit has stopped, no call of `recorded` is in progress.
+        AudioOutputUnitStop(_unit);
+        AudioUnitUninitialize(_unit);
+        AudioComponentInstanceDispose(_unit);
+        _unit = NULL;
+    }
+    float *frames = _frames;
+    _frames = NULL;
+    if (!frames) return nil;
+    size_t count = atomic_load_explicit(&_count, memory_order_acquire);
+    return [NSData dataWithBytesNoCopy:frames length:count * sizeof(float) freeWhenDone:YES];
+}
+
+- (void)dealloc {
+    (void)[self finish];
+}
+
+@end
+
 @implementation AccioVoice
 
 - (void)stopCapture {
@@ -66,6 +201,11 @@ static double now(void) { return NSProcessInfo.processInfo.systemUptime; }
         self.tapped = NO;
     }
     [self.engine stop];
+    if (self.recorder) {
+        // What was recorded, now that nothing writes to it.
+        self.samples = [self.recorder finish];
+        self.recorder = nil;
+    }
     if (self.configurationObserver) {
         [NSNotificationCenter.defaultCenter removeObserver:self.configurationObserver];
         self.configurationObserver = nil;
@@ -90,6 +230,41 @@ static double now(void) { return NSProcessInfo.processInfo.systemUptime; }
 
 - (void)beginCapture {
     uint64_t session = self.session;
+    if (self.dictation) {
+        // Opening the microphone waits on the audio device: milliseconds as a rule, longer
+        // when Bluetooth headphones first have to switch to their microphone. A dictation
+        // starts from a global hotkey, so that wait must not hold up the main thread.
+        self.started = now();
+        atomic_store_explicit(&_lastSound, self.started, memory_order_relaxed);
+        double limit = self.limit;
+        // This object lives as long as the app, so the audio thread may keep the address.
+        _Atomic(double) *lastSound = &_lastSound;
+        __weak AccioVoice *owner = self;
+        dispatch_block_t gone = ^{
+            AccioVoice *voice = owner;
+            if (voice.session == session && !voice.ending) {
+                [voice complete:Failed text:@"The audio device changed. Start the microphone again."];
+            }
+        };
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            NSString *problem = nil;
+            AccioRecorder *recorder = [AccioRecorder recorderFor:limit lastSound:lastSound gone:gone problem:&problem];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                AccioVoice *voice = owner;
+                // Finished or cancelled while the microphone was opening: the recorder
+                // ends with this block.
+                if (!voice || voice.session != session || voice.ending) return;
+                if (!recorder) {
+                    [voice complete:Failed text:problem];
+                    return;
+                }
+                voice.recorder = recorder;
+                voice.captureRate = recorder.rate;
+                [voice captureStarted:session];
+            });
+        });
+        return;
+    }
     if (!self.mlx) {
         NSLocale *locale = [[NSLocale alloc] initWithLocaleIdentifier:self.locale];
         if (![self.recognizer.locale isEqual:locale]) {
@@ -122,8 +297,8 @@ static double now(void) { return NSProcessInfo.processInfo.systemUptime; }
     }
 
     self.captureRate = format.sampleRate;
-    self.samples = self.mlx ? [NSMutableData data] : nil;
-    NSMutableData *samples = self.samples;
+    NSMutableData *samples = self.mlx ? [NSMutableData data] : nil;
+    self.samples = samples;
     SFSpeechAudioBufferRecognitionRequest *request = samples ? nil : [[SFSpeechAudioBufferRecognitionRequest alloc] init];
     request.requiresOnDeviceRecognition = YES;
     request.shouldReportPartialResults = YES;
@@ -206,28 +381,6 @@ static double now(void) { return NSProcessInfo.processInfo.systemUptime; }
     }];
 
     AVAudioEngine *engine = self.engine;
-    if (self.dictation) {
-        // Opening the microphone can take a few hundred milliseconds, longer over
-        // Bluetooth. A dictation starts from a global hotkey, so that wait must not
-        // hold up the main thread.
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            NSError *error = nil;
-            [engine prepare];
-            BOOL running = [engine startAndReturnError:&error];
-            dispatch_async(dispatch_get_main_queue(), ^{
-                AccioVoice *voice = owner;
-                if (!voice || voice.session != session || voice.ending) {
-                    // Finished or cancelled while the microphone was opening.
-                    [engine stop];
-                } else if (!running) {
-                    [voice complete:Failed text:error.localizedDescription ?: @"The microphone could not start."];
-                } else {
-                    [voice captureStarted:session];
-                }
-            });
-        });
-        return;
-    }
     NSError *error = nil;
     [engine prepare];
     if (![engine startAndReturnError:&error]) {
@@ -240,7 +393,8 @@ static double now(void) { return NSProcessInfo.processInfo.systemUptime; }
 // The microphone is running: watch for device changes and time limits, and say so.
 - (void)captureStarted:(uint64_t)session {
     __weak AccioVoice *owner = self;
-    self.configurationObserver = [NSNotificationCenter.defaultCenter addObserverForName:AVAudioEngineConfigurationChangeNotification
+    // A dictation has no engine; its recorder watches the microphone itself.
+    if (self.engine) self.configurationObserver = [NSNotificationCenter.defaultCenter addObserverForName:AVAudioEngineConfigurationChangeNotification
         object:self.engine queue:nil usingBlock:^(NSNotification *notification) {
             (void)notification;
             dispatch_async(dispatch_get_main_queue(), ^{
@@ -337,7 +491,7 @@ static double now(void) { return NSProcessInfo.processInfo.systemUptime; }
         [self complete:Final text:self.transcript];
         return;
     }
-    if (!self.request && !self.samples) {
+    if (!self.request && !self.samples && !self.recorder) {
         [self complete:Cancelled text:self.authorizing ? @"Use the microphone button to finish first-time setup." : nil];
         return;
     }
