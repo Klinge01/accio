@@ -11,6 +11,7 @@ mod launcher;
 mod library;
 mod panel;
 mod paste;
+mod places;
 mod processes;
 mod quicklinks;
 mod settings;
@@ -123,6 +124,9 @@ fn main() {
             settings::open_settings,
             launcher::launcher_search,
             launcher::launcher_open,
+            launcher::launcher_chose,
+            places::launcher_places,
+            places::open_place,
             launcher::copy_calculation,
             hotkeys::choose_hotkey_target,
             hotkeys::set_hotkey,

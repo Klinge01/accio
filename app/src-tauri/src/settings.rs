@@ -279,6 +279,7 @@ pub fn panel_options(state: State<'_, AppState>) -> Result<Value, String> {
     };
     Ok(json!({
         "navigation": prefs.navigation, "file_search": prefs.file_search,
+        "choices": state.launcher.entries(),
         "clipboard": prefs.clipboard_history,
         "dictation_shortcut": if prefs.dictation.enabled { prefs.dictation.shortcut_title() } else { "" },
         "snippets": crate::snippets::views(&state.snippets), "quicklinks": state.quicklinks.all(),

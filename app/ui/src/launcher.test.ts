@@ -40,6 +40,17 @@ beforeEach(() => {
       { kind: "app", title: "Goodfood", path: "/Applications/Goodfood.app" },
       { kind: "app", title: "Goodnotes", path: "/Applications/Goodnotes.app" },
     ];
+    if (command === "launcher_search" && args?.query === "sett") return [
+      { kind: "app", title: "System Settings", path: "/System/Applications/System Settings.app" },
+    ];
+    if (command === "launcher_places" && args?.text === "~/Do") return [
+      { kind: "file", title: "Documents", path: "/Users/me/Documents", folder: true, typed: "~/Documents/" },
+      { kind: "file", title: "do.txt", path: "/Users/me/do.txt", folder: false, typed: "~/do.txt" },
+    ];
+    if (command === "launcher_places" && args?.text === "~/Documents/") return [
+      { kind: "file", title: "Documents", path: "/Users/me/Documents", folder: true, typed: "~/Documents/" },
+      { kind: "file", title: "report.pdf", path: "/Users/me/Documents/report.pdf", folder: false, typed: "~/Documents/report.pdf" },
+    ];
     if (command === "launcher_search" && args?.kind === "file") return [
       { kind: "file", title: "report.pdf", path: "/Documents/report.pdf" },
     ];
@@ -78,6 +89,55 @@ it("opens a keyboard-selected application without invoking retrieval", async () 
     kind: "app", query: "good", path: "/Applications/Goodnotes.app",
   }));
   expect(ipc.invoke.mock.calls.map(([command]) => command)).not.toContain("prefetch");
+});
+
+it("lists what a typed path could be, completes it with Tab and opens it", async () => {
+  await import("./main");
+  const results = () => [...document.querySelectorAll("#launcher-results .launcher-result")].map((row) => row.textContent);
+  const input = type("~/Do");
+  await vi.waitFor(() => expect(results()).toHaveLength(2));
+  expect(results()[0]).toContain("Documents");
+  expect(results()[0]).toContain("Folder");
+  expect(results()[1]).toContain("do.txt");
+  // Tab writes the selected folder into the bar, which lists what is in it.
+  const tab = new KeyboardEvent("keydown", { key: "Tab", cancelable: true, bubbles: true });
+  input.dispatchEvent(tab);
+  expect(tab.defaultPrevented).toBe(true);
+  expect(input.value).toBe("~/Documents/");
+  await vi.waitFor(() => expect(results()[1]).toContain("report.pdf"));
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", cancelable: true }));
+  submit();
+  await vi.waitFor(() => expect(ipc.invoke).toHaveBeenCalledWith("open_place", { path: "/Users/me/Documents/report.pdf" }));
+  expect(ipc.invoke.mock.calls.map(([command]) => command)).not.toContain("launcher_open");
+  // Text that is no path asks for no places, and Tab is left alone.
+  ipc.invoke.mockClear();
+  type("good");
+  await vi.waitFor(() => expect(results().join()).toContain("Goodnotes"));
+  expect(ipc.invoke.mock.calls.map(([command]) => command)).not.toContain("launcher_places");
+  const plain = new KeyboardEvent("keydown", { key: "Tab", cancelable: true, bubbles: true });
+  input.dispatchEvent(plain);
+  expect(plain.defaultPrevented).toBe(false);
+});
+
+it("puts a command first for the search it was chosen for", async () => {
+  await import("./main");
+  const first = () => document.querySelector("#launcher-results .launcher-result")?.textContent;
+  const input = type("sett");
+  await vi.waitFor(() => expect(first()).toContain("System Settings"));
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", cancelable: true }));
+  submit();
+  await vi.waitFor(() => expect(ipc.invoke).toHaveBeenCalledWith("launcher_chose", { query: "sett", entry: "command:settings" }));
+  type("sett");
+  expect(first()).toContain("Accio Settings");
+  // It is still first once the applications have arrived.
+  await vi.waitFor(() => expect(document.querySelector("#launcher-results")?.textContent).toContain("System Settings"));
+  expect(first()).toContain("Accio Settings");
+  // Opening the application for the same search takes the place back.
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", cancelable: true }));
+  submit();
+  await vi.waitFor(() => expect(ipc.invoke).toHaveBeenCalledWith("launcher_open", expect.objectContaining({ query: "sett" })));
+  type("sett");
+  await vi.waitFor(() => expect(first()).toContain("System Settings"));
 });
 
 it("routes # to filenames and handles Return during the debounce", async () => {
@@ -267,6 +327,11 @@ it("ranks what a query names outright above what it merely matches", () => {
   expect(localEntries("ADDR", library).exact).toMatchObject([{ kind: "snippet", id: 1 }]);
   expect(localEntries("addre", library).others).toMatchObject([{ kind: "snippet", id: 1 }]);
   expect(localEntries("snippets", library).exact).toMatchObject([{ kind: "command", action: "snippets" }]);
+  // What was opened for a search before counts as named by it, however the search is typed.
+  expect(localEntries("sett", library).exact).toEqual([]);
+  const chosen = localEntries(" Sett", { ...library, choices: { sett: "command:settings", hist: "snippet:1" } });
+  expect(chosen.exact).toMatchObject([{ kind: "command", action: "settings" }]);
+  expect(chosen.others).not.toContainEqual(expect.objectContaining({ action: "settings" }));
 });
 
 it("offers window actions only to a query that names them", () => {

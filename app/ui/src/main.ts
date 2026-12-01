@@ -4,7 +4,7 @@ import { Chat, debounce, shouldShowCitations } from "./chat";
 import { actionsFor, pressed, type Action } from "./actions";
 import { calculate } from "./calculator";
 import {
-  ago, localEntries, QUERY, route, snippetEntries,
+  ago, entryKey, localEntries, QUERY, route, snippetEntries,
   type Clip, type CommandAction, type DictationView, type Entry, type PathEntry, type ProcessMatch, type Quicklink,
   type SnippetView, type WindowAction,
 } from "./launcher";
@@ -81,6 +81,8 @@ interface PanelOptions {
   clipboard: boolean;
   snippets: SnippetView[];
   quicklinks: Quicklink[];
+  /** What was last opened for a search, of the entries the panel lists itself. */
+  choices: Record<string, string>;
   /** The dictation shortcut, or empty when dictation is off. */
   dictation_shortcut: string;
   window_actions: WindowAction[];
@@ -89,7 +91,7 @@ interface PanelOptions {
 const defaults: PanelOptions = {
   navigation: false, file_search: false, active: 0, total: 0, reset_minutes: 10, profiles: [], repos: [], code_scope: null,
   voice_read_answers: true, voice_locale: "en-US", shortcut: "Alt+Space", clipboard: false, snippets: [], quicklinks: [],
-  dictation_shortcut: "", window_actions: [],
+  dictation_shortcut: "", window_actions: [], choices: {},
 };
 let options = defaults;
 async function refreshOptions() {
@@ -194,7 +196,7 @@ function label(entry: Entry) {
   switch (entry.kind) {
     case "process": return `PID ${entry.identity.pid}`;
     case "app": return "Application";
-    case "file": return "File";
+    case "file": return entry.folder ? "Folder" : "File";
     case "repo": return "Repository";
     case "command": return "Command";
     case "calculator": return "Copy result";
@@ -314,6 +316,8 @@ function searchLauncher() {
     renderResults(code || target ? [entry] : [], code || target ? "" : "Use @code, @notes, or a repository or profile name.");
     return;
   }
+  // "/Users/…" or "~/Doc": a path. The desktop says what is there.
+  const typed = /^[~/]/.test(text);
   const { kind, query, explicit } = route(text);
   const computed = explicit ? undefined : calculate(query);
   const local: { exact: Entry[]; others: Entry[] } = explicit ? { exact: [], others: [] } : localEntries(query, options);
@@ -321,34 +325,51 @@ function searchLauncher() {
   const builtins = [...local.exact, ...local.others];
   const enabled = kind === "file" ? options.file_search : options.navigation;
   const search = computed === undefined && enabled && query.length <= 160 && (kind === "app" || query !== "");
-  const hint = explicit && !enabled ? (kind === "file" ? "Enable file search in Settings → Launcher." : "Enable navigation in Settings → Launcher.")
+  const hint = typed ? "" : explicit && !enabled ? (kind === "file" ? "Enable file search in Settings → Launcher." : "Enable navigation in Settings → Launcher.")
     : kind === "file" && !query ? "Type a filename after #."
     : query.length > 160 ? "Search is too long"
     : !text && !options.navigation ? "Enable application search in Settings → Launcher."
     : search ? (kind === "file" ? "Searching filenames…" : "")
     : builtins.length ? "" : "No matching command";
   renderResults(builtins, hint);
-  if (!search) return;
-  const lookup = async () => {
+  // A path from "~" names no application.
+  const apps = search && !text.startsWith("~");
+  if (!apps && !typed) return;
+  let paths: PathEntry[] = [];
+  let places: PathEntry[] = [];
+  let waiting = Number(apps) + Number(typed);
+  /** Asks the desktop, and lists what has come back so far. A newer search drops the answer. */
+  const lookup = async (command: string, args: Record<string, unknown>, keep: (found: PathEntry[]) => void) => {
     try {
-      const paths = await invoke<PathEntry[]>("launcher_search", { kind, query });
+      const found = await invoke<PathEntry[]>(command, args);
       if (version !== searchVersion) return;
+      keep(found);
+      waiting -= 1;
       const next = [
+        ...places,
         ...paths.filter(({ preferred }) => preferred),
         ...(text === "" ? builtins : local.exact),
         ...paths.filter(({ preferred }) => !preferred),
         ...(text === "" ? [] : local.others),
       ];
-      renderResults(next, next.length ? "" : kind === "file" ? "No matching filenames" : "No matching applications or commands");
+      // A second answer must not move the selection off what the arrow keys chose meanwhile.
+      const held = selected > 0 ? entries[selected] : undefined;
+      renderResults(next, next.length || waiting ? "" : typed ? "No such file or folder" : kind === "file" ? "No matching filenames" : "No matching applications or commands");
+      if (held && next.includes(held)) selectResult(next.indexOf(held));
     } catch (error) {
       if (version === searchVersion) launcherError(error);
     }
   };
-  pendingSearch = kind === "file"
-    ? new Promise<void>((resolve) => setTimeout(resolve, 90)).then(() => {
-        if (version === searchVersion) return lookup();
-      })
-    : lookup();
+  /** After a pause in the typing: reading a folder or asking Spotlight for every key is wasted work. */
+  const paused = (work: () => Promise<void>) => new Promise<void>((resolve) => setTimeout(resolve, 90)).then(() => {
+    if (version === searchVersion) return work();
+  });
+  const searching = () => lookup("launcher_search", { kind, query }, (found) => { paths = found; });
+  const listing = () => lookup("launcher_places", { text }, (found) => { places = found; });
+  pendingSearch = Promise.all([
+    apps ? (kind === "file" ? paused(searching) : searching()) : undefined,
+    typed ? paused(listing) : undefined,
+  ]).then(() => undefined);
 }
 
 async function enterChat(id: number | null, query = "") {
@@ -370,11 +391,29 @@ async function enterCode(query = "") {
   }
 }
 
+/** Remembers that `entry` was opened for the text in the bar, so it is first the next time. */
+function chose(entry: Entry) {
+  const key = entryKey(entry);
+  const query = route(input.value).query.trim().toLowerCase();
+  // What follows a quicklink's keyword is not a search for the quicklink.
+  if (mode !== "launcher" || !key || !query || (entry.kind === "quicklink" && entry.argument)) return;
+  options.choices = { ...options.choices, [query]: key };
+  void invoke("launcher_chose", { query, entry: key }).catch(console.error);
+}
+
 async function activate(entry: Entry, confirmedByReturn = false) {
   if (mode === "launcher" && input.value.trim().startsWith("@")) {
     await launchShortcut(input.value.trim());
+    return;
+  }
+  chose(entry);
+  if ("path" in entry && entry.typed !== undefined) {
+    await invoke("open_place", { path: entry.path });
   } else if ("path" in entry) {
-    await invoke("launcher_open", { kind: entry.kind, query: route(input.value).query, path: entry.path });
+    const query = route(input.value).query;
+    // The application is now what this search opens, not a command chosen before.
+    if (entry.kind === "app") options.choices = { ...options.choices, [query.trim().toLowerCase()]: "" };
+    await invoke("launcher_open", { kind: entry.kind, query, path: entry.path });
   } else if (entry.kind === "repo") {
     const query = codeQuestion;
     codeQuestion = "";
@@ -844,6 +883,14 @@ input.addEventListener("keydown", (event) => {
   if (mode !== "chat" && (event.key === "ArrowDown" || event.key === "ArrowUp") && entries.length) {
     event.preventDefault();
     selectResult(selected + (event.key === "ArrowDown" ? 1 : -1));
+    return;
+  }
+  // Tab completes a typed path to the selected file or folder.
+  const place = mode === "launcher" && event.key === "Tab" && !event.shiftKey ? entries[selected] : undefined;
+  if (place && "path" in place && place.typed) {
+    event.preventDefault();
+    input.value = place.typed;
+    searchLauncher();
     return;
   }
   if (mode === "chat" && event.key === "Enter" && !event.isComposing && current && input.value.trim()) {

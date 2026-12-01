@@ -3,6 +3,8 @@
 <plist version="1.0"><dict>
   <key>NSMicrophoneUsageDescription</key>
   <string>Accio uses your microphone to transcribe voice questions on this Mac.</string>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>Accio asks Finder to open a new window for a folder you typed into the launcher.</string>
   <key>NSSpeechRecognitionUsageDescription</key>
   <string>Accio uses on-device speech recognition to turn your voice into a question.</string>
 </dict></plist>

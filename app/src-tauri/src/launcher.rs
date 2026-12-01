@@ -2,7 +2,7 @@ use crate::{panel, settings, state::AppState};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     ffi::OsString,
     os::unix::ffi::OsStringExt,
     path::{Path, PathBuf},
@@ -51,11 +51,23 @@ impl Entry {
     }
 }
 
+/// What the user opened for a search, so that it comes first the next time.
 #[derive(Deserialize, Serialize)]
 struct Choice {
     kind: Kind,
     query: String,
-    path: PathBuf,
+    #[serde(flatten)]
+    target: Target,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Target {
+    /// An application or a file.
+    Path(PathBuf),
+    /// Something the panel lists itself, by the name it gives it: a command, a snippet,
+    /// a quicklink. It is filed with the applications, since it is found by the same search.
+    Entry(String),
 }
 
 #[derive(Default)]
@@ -84,7 +96,22 @@ impl Launcher {
             .unwrap()
             .iter()
             .find(|choice| choice.kind == kind && choice.query == query)
-            .map(|choice| choice.path.clone())
+            .and_then(|choice| match &choice.target {
+                Target::Path(path) => Some(path.clone()),
+                Target::Entry(_) => None,
+            })
+    }
+
+    /// The panel's own entries that were chosen, by the search they were chosen for.
+    pub fn entries(&self) -> BTreeMap<String, String> {
+        let choices = self.choices.lock().unwrap();
+        choices
+            .iter()
+            .filter_map(|choice| match &choice.target {
+                Target::Entry(entry) => Some((choice.query.clone(), entry.clone())),
+                Target::Path(_) => None,
+            })
+            .collect()
     }
 
     fn remember(
@@ -92,13 +119,18 @@ impl Launcher {
         store: &accio_core::store::Store,
         kind: Kind,
         query: String,
-        path: PathBuf,
+        target: Target,
     ) -> Result<()> {
-        let mut choices = self.choices.lock().unwrap();
-        choices.retain(|choice| choice.kind != kind || choice.query != query);
-        choices.insert(0, Choice { kind, query, path });
-        choices.truncate(HISTORY_LIMIT);
-        store.set_setting(HISTORY_SETTING, &serde_json::to_string(&*choices)?)
+        let saved = {
+            let mut choices = self.choices.lock().unwrap();
+            // One choice for each search: the latest.
+            choices.retain(|choice| choice.kind != kind || choice.query != query);
+            choices.insert(0, Choice { kind, query, target });
+            choices.truncate(HISTORY_LIMIT);
+            serde_json::to_string(&*choices)?
+        };
+        // Written without the lock, so that a search never waits for the disk.
+        store.set_setting(HISTORY_SETTING, &saved)
     }
 }
 
@@ -351,7 +383,7 @@ pub fn launcher_open(
         )?;
         if let Err(error) = state
             .launcher
-            .remember(state.engine.store(), kind, query, path)
+            .remember(state.engine.store(), kind, query, Target::Path(path))
         {
             crate::diagnostics::log(
                 &state.engine.config().home,
@@ -364,6 +396,23 @@ pub fn launcher_open(
         Ok(())
     };
     result().map_err(settings::message)
+}
+
+/// The user chose one of the panel's own entries for `query`.
+#[tauri::command]
+pub async fn launcher_chose(app: AppHandle, query: String, entry: String) -> Result<(), String> {
+    let query = normalize(&query);
+    if query.is_empty() || query.chars().count() > 160 || entry.is_empty() || entry.len() > 80 {
+        return Err("Invalid choice".into());
+    }
+    // Saving writes to the index, which is no work for the main thread.
+    tokio::task::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        state.launcher.remember(state.engine.store(), Kind::App, query, Target::Entry(entry))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+    .map_err(settings::message)
 }
 
 #[cfg(target_os = "macos")]
@@ -423,7 +472,7 @@ mod tests {
             .collect::<Vec<_>>();
         let before = rank(entries.clone(), Kind::App, "good", None);
         assert_eq!(before[3].path, goodnotes);
-        choices.remember(&store, Kind::App, normalize(" GOOD "), goodnotes.clone())?;
+        choices.remember(&store, Kind::App, normalize(" GOOD "), Target::Path(goodnotes.clone()))?;
         let restored = Launcher::load(&store)?;
         let preferred = restored.preferred(Kind::App, "good").unwrap();
         assert_eq!(
@@ -441,5 +490,34 @@ mod tests {
             file_predicate(r#"a*"?"#),
             r#"kMDItemFSName == "*a\*\"\?*"cd"#
         );
+    }
+
+    #[test]
+    fn a_chosen_command_is_remembered_in_place_of_the_app_chosen_before() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = accio_core::store::Store::open(&directory.path().join("index.sqlite"), "test", 1)?;
+        // Choices saved before commands were remembered still load.
+        store.set_setting(
+            HISTORY_SETTING,
+            r#"[{"kind":"app","query":"sett","path":"/System/Applications/System Settings.app"}]"#,
+        )?;
+        let launcher = Launcher::load(&store)?;
+        assert_eq!(
+            launcher.preferred(Kind::App, "sett"),
+            Some(PathBuf::from("/System/Applications/System Settings.app"))
+        );
+        assert!(launcher.entries().is_empty());
+
+        launcher.remember(&store, Kind::App, "sett".into(), Target::Entry("command:settings".into()))?;
+        let reloaded = Launcher::load(&store)?;
+        assert_eq!(reloaded.preferred(Kind::App, "sett"), None);
+        assert_eq!(reloaded.entries().get("sett").map(String::as_str), Some("command:settings"));
+
+        // And the other way round.
+        let app = PathBuf::from("/Applications/Settings Helper.app");
+        reloaded.remember(&store, Kind::App, "sett".into(), Target::Path(app.clone()))?;
+        assert_eq!(reloaded.preferred(Kind::App, "sett"), Some(app));
+        assert!(reloaded.entries().is_empty());
+        Ok(())
     }
 }

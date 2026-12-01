@@ -4,6 +4,9 @@ export interface PathEntry {
   title: string;
   path: string;
   preferred?: boolean;
+  /** For a path typed into the launcher: whether it is a folder, and how to write it there. */
+  folder?: boolean;
+  typed?: string;
 }
 export interface ProcessIdentity { pid: number; started_s: number; started_us: number }
 export interface ProcessMatch { name: string; identity: ProcessIdentity }
@@ -75,14 +78,27 @@ export function snippetEntries(query: string, snippets: SnippetView[]): Entry[] 
     .map(snippetEntry);
 }
 
-export interface Library { snippets: SnippetView[]; quicklinks: Quicklink[]; window_actions?: WindowAction[] }
+/** `choices` names the entry last opened for a search, by `entryKey`. */
+export interface Library {
+  snippets: SnippetView[];
+  quicklinks: Quicklink[];
+  window_actions?: WindowAction[];
+  choices?: Record<string, string>;
+}
+
+/** A name for an entry the panel lists itself, to remember that it was chosen. */
+export function entryKey(entry: Entry) {
+  if (entry.kind === "command") return entry.window ? `command:window:${entry.window}` : `command:${entry.action}`;
+  if (entry.kind === "snippet" || entry.kind === "quicklink") return `${entry.kind}:${entry.id}`;
+}
 
 /**
  * What the launcher can answer without asking the desktop: commands, quicklinks and
  * snippets. `exact` entries are what the query names outright, such as a command's full
- * title or a quicklink keyword; they rank above applications. `others` rank below.
+ * title or a quicklink keyword, and what was opened for this query before; they rank above
+ * applications. `others` rank below.
  */
-export function localEntries(query: string, { snippets, quicklinks, window_actions = [] }: Library) {
+export function localEntries(query: string, { snippets, quicklinks, window_actions = [], choices = {} }: Library) {
   const text = query.trim().toLowerCase();
   const exact: Entry[] = [];
   const others: Entry[] = [];
@@ -108,6 +124,9 @@ export function localEntries(query: string, { snippets, quicklinks, window_actio
       others.push(snippetEntry(snippet));
     }
   }
+  const chosen = choices[text];
+  const at = chosen ? others.findIndex((entry) => entryKey(entry) === chosen) : -1;
+  if (at >= 0) exact.unshift(...others.splice(at, 1));
   return { exact, others };
 }
 
