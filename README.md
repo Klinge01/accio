@@ -8,8 +8,8 @@ repository. Coding agents can search repositories through Accio's MCP tool.
 
 It also covers the small tools that usually come as separate apps:
 
-- [clipboard history](#clipboard-history), [snippets](#snippets) and
-  [quicklinks](#quicklinks) in the launcher;
+- [clipboard history](#clipboard-history), [snippets](#snippets),
+  [quicklinks](#quicklinks) and a [color picker](#pick-a-color) in the launcher;
 - [hotkeys](#hotkeys) for apps, folders, files and Accio commands;
 - [window management](#move-windows) with Rectangle's shortcuts;
 - [dictation into any app](#dictate-into-any-app), with a speech model on your Mac;
@@ -34,7 +34,7 @@ Measured on a MacBook with an M4 and 32 GB, on a real index of 19,129 chunks
 ```text
 your folders ──► accio-ingest (Python, runs only during ingestion)
                    Markdown (Obsidian-aware), PDF (text or Markdown mode, OCR for scans),
-                   docx/pptx/xlsx, doc/ppt, images (Apple Vision OCR)
+                   docx/pptx/xlsx, doc/ppt, HTML pages, images (Apple Vision OCR)
                  ──► chunks ──► embedding helper (EmbeddingGemma on the GPU via MLX)
                  ──► SQLite (FTS5 keyword index + vectors)
 
@@ -75,7 +75,7 @@ Design and decisions: [docs/superpowers/specs/2026-11-25-accio-design.md](docs/s
 
 Parsing, OCR, embeddings, search and the index stay on your Mac
 (`~/Library/Application Support/accio/`). So do the clipboard history, snippets, typed
-keywords, dictation history and everything about your windows. If some sources must never reach a cloud model,
+keywords, dictation history, picked colors and everything about your windows. If some sources must never reach a cloud model,
 see the roadmap item on sensitive sources.
 
 ## Requirements
@@ -139,6 +139,8 @@ result. **⌘,** opens Settings.
 | `Clipboard History` | Find text you copied earlier. Return pastes it where you were typing |
 | `Snippets`, or a snippet's name | Paste a saved piece of text |
 | `Dictation History` | Paste something you dictated earlier, cleaned up or as heard |
+| `Pick Color` | [Pick a color](#pick-a-color) anywhere on screen. It is copied as `#FF8800` |
+| `Color History` | Copy a color you picked earlier |
 | `Left Half`, `Maximize`, … | Move the window you came from. See [Move windows](#move-windows) |
 | `Kill Process` | Find a process by name or PID and confirm to force quit it |
 | `Accio Notes` or `@notes` | Ask your notes |
@@ -174,6 +176,7 @@ works without opening the menu.
 | Copied text | Copy (**⌘Return**), pin (**⌘P**), save as snippet (**⌘S**), delete (**⌃X**) |
 | Dictation | Copy (**⌘Return**), paste as heard (**⌘⇧Return**), save as snippet (**⌘S**), delete (**⌃X**) |
 | Snippet or quicklink | Copy (**⌘Return**), edit in Settings |
+| Picked color | Delete (**⌃X**) |
 | Calculation | Paste the result (**⌘Return**) |
 
 ### Calculator
@@ -204,6 +207,21 @@ pieces of text you copy, in its data folder on this Mac. Pinned items stay until
 unpin them. Items that password managers mark as secret are not recorded, and neither is
 text over 64 KB. Images and files are not kept. Turning the setting off deletes the
 history.
+
+### Pick a color
+
+**Pick Color** opens the magnifier of macOS. Move it over any pixel on any display and
+click: Accio copies the color as hex, such as `#FF8800`, and a note at the top of the
+screen shows what was copied. **Esc** cancels. The value is the color in sRGB.
+
+The magnifier is the system's own. Accio does not read the screen and needs no screen
+recording permission; it learns only the color you clicked. That is also why the hex code
+appears after the click and not while you move.
+
+**Color History** lists the last 50 picked colors with a swatch. Type part of a hex code
+to narrow the list, press Return to copy one again, and **⌃X** to delete it. Both commands
+can have a [hotkey](#hotkeys); the one for Pick Color opens the magnifier without the
+panel.
 
 ### Snippets
 
@@ -280,8 +298,12 @@ Accio moves the window you are working in from the keyboard, with the shortcuts
 | ⌃⌥⌫ | where it was before Accio moved it |
 
 Halves combine while you keep ⌃⌥ down: ⌃⌥← and then ↓ gives the bottom-left quarter, and →
-after that the bottom-right one. Pressing the same half again steps through half, two
-thirds and one third of the display.
+after that the bottom-right one.
+
+Pressing the same half again depends on your displays. With two or more, ⌃⌥← on a window
+that already is the left half moves it to the right half of the display to the left, and
+⌃⌥→ the other way, around all displays. With one display, and for the top and bottom
+halves, it steps through half, two thirds and one third of the display.
 
 Change or clear the shortcuts under **Settings → Windows**. The actions are also in the
 panel: type "left half". Moving windows needs the Accessibility permission. Quit other
