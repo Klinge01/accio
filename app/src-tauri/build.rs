@@ -12,7 +12,7 @@ fn main() {
             std::env::var("OPT_LEVEL").unwrap_or_else(|_| "0".into())
         );
         let mut objects = Vec::new();
-        for bridge in ["voice", "icon", "desktop", "audio", "window", "hud"] {
+        for bridge in ["voice", "icon", "desktop", "audio", "window", "hud", "color"] {
             let source = format!("native/{bridge}.m");
             let object = output.join(format!("{bridge}.o"));
             let compiled = Command::new("xcrun")

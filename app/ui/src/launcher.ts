@@ -20,8 +20,11 @@ export interface Clip { id: number; title: string; pinned: boolean; at: number; 
 /** One past dictation: a one-line preview, when it was spoken, and whether cleanup changed it. */
 export interface DictationView { id: number; title: string; at: number; edited: boolean }
 
+/** One colour picked from the screen: `title` is how it is copied, such as "#FF8800". */
+export interface ColorView { id: number; title: string; at: number }
+
 export type CommandAction = "notes" | "code" | "settings" | "kill_process" | "clipboard" | "snippets"
-  | "dictations" | "paste_dictation" | "window";
+  | "dictations" | "paste_dictation" | "pick_color" | "colors" | "window";
 /** A window action on offer: its id for the desktop, and its title. */
 export interface WindowAction { id: string; title: string }
 /** `window` is the window action a "window" command carries out. */
@@ -32,6 +35,7 @@ export type Entry = PathEntry | { kind: "command"; title: string; action: Comman
   | { kind: "process"; title: string; identity: ProcessIdentity }
   | ({ kind: "clip" } & Clip)
   | ({ kind: "dictation" } & DictationView)
+  | ({ kind: "color" } & ColorView)
   | { kind: "snippet"; title: string; id: number; keyword: string; preview: string }
   /** `argument` is what was typed after the keyword. */
   | { kind: "quicklink"; title: string; id: number; keyword: string; url: string; argument: string };
@@ -55,6 +59,8 @@ const commands: Entry[] = [
   { kind: "command", title: "Snippets", action: "snippets" },
   { kind: "command", title: "Dictation History", action: "dictations" },
   { kind: "command", title: "Paste Last Dictation", action: "paste_dictation" },
+  { kind: "command", title: "Pick Color", action: "pick_color" },
+  { kind: "command", title: "Color History", action: "colors" },
 ];
 
 export function commandEntries(query: string): Entry[] {

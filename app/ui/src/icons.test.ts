@@ -28,6 +28,7 @@ it("draws a distinct glyph for each built-in result and a spark for unknown ones
     { kind: "command", action: "settings" }, { kind: "command", action: "kill_process" },
     { kind: "command", action: "clipboard" }, { kind: "command", action: "snippets" },
     { kind: "command", action: "dictations" }, { kind: "dictation" },
+    { kind: "command", action: "pick_color" }, { kind: "command", action: "colors" },
     { kind: "repo" }, { kind: "calculator" }, { kind: "process" }, { kind: "quicklink" },
   ].map(icons.entryGlyph);
   expect(new Set(drawn).size).toBe(drawn.length);
@@ -43,6 +44,15 @@ it("leads an application row with its Finder icon and keeps the path as a toolti
   expect(row.dataset.kind).toBe("app");
   expect(row.title).toBe("/Applications/Goodnotes.app");
   expect(row.firstElementChild!.classList.contains("tile")).toBe(false);
+});
+
+it("leads a picked colour with the colour itself, and never with text that is not a colour", () => {
+  const swatch = decorated({ kind: "color", title: "#FF8800" }).firstElementChild as HTMLElement;
+  expect(swatch.matches(".icon.swatch")).toBe(true);
+  expect(swatch.style.background).toBe("rgb(255, 136, 0)");
+  const odd = decorated({ kind: "color", title: "url(https://example.com/x)" }).firstElementChild as HTMLElement;
+  expect(odd.matches(".icon.tile")).toBe(true);
+  expect(odd.style.background).toBe("");
 });
 
 it("leads a command row with a drawn tile", () => {

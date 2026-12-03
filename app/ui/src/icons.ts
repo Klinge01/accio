@@ -55,6 +55,8 @@ const glyphs = {
   power: '<path d="M12 4v7"/><path d="M7.2 7.2a7 7 0 1 0 9.6 0"/>',
   mic: '<rect x="9" y="3" width="6" height="11.5" rx="3"/><path d="M5.5 11v1a6.5 6.5 0 0 0 13 0v-1M12 18.5v2.5M9 21h6"/>',
   window: '<rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M12 5v14M12 12h8.5"/>',
+  dropper: '<path d="m13.5 7.5 3 3M11 10l-6 6-1 4 4-1 6-6M12.5 6.5l2-2a2.1 2.1 0 0 1 3 0l2 2a2.1 2.1 0 0 1 0 3l-2 2Z"/>',
+  swatches: '<rect x="4" y="4" width="7" height="7" rx="2"/><rect x="13" y="4" width="7" height="7" rx="2"/><rect x="4" y="13" width="7" height="7" rx="2"/><circle cx="16.5" cy="16.5" r="3.5"/>',
   open: '<path d="M9 5H6.5A1.5 1.5 0 0 0 5 6.5v11A1.5 1.5 0 0 0 6.5 19h11a1.5 1.5 0 0 0 1.5-1.5V15M13 5h6v6M19 5l-8 8"/>',
 } as const;
 
@@ -92,11 +94,13 @@ export interface IconEntry {
   action?: string;
   /** The application a clipboard item was copied in. */
   app?: string | null;
+  /** For a colour, the colour itself, such as "#FF8800". */
+  title?: string;
 }
 
 const commandGlyphs: Record<string, Glyph> = {
   notes: "notes", code: "code", settings: "gear", kill_process: "stop", clipboard: "clipboard", snippets: "text",
-  dictations: "wave", paste_dictation: "mic", window: "window",
+  dictations: "wave", paste_dictation: "mic", window: "window", pick_color: "dropper", colors: "swatches",
 };
 const kindGlyphs: Record<string, Glyph> = {
   app: "app", file: "file", repo: "branch", calculator: "calculator", process: "pulse",
@@ -159,6 +163,13 @@ export function pathIcon(path: string, fallback: Glyph) {
 /** Leads a launcher row with its icon: the real one for apps and files, a drawn one otherwise. */
 export function decorateResult(row: HTMLElement, entry: IconEntry) {
   row.dataset.kind = entry.kind;
+  if (entry.kind === "color" && /^#[0-9a-f]{6}$/i.test(entry.title ?? "")) {
+    const swatch = document.createElement("span");
+    swatch.className = "icon swatch";
+    swatch.style.background = entry.title!;
+    row.prepend(swatch);
+    return;
+  }
   if (entry.path) row.title = entry.path;
   const source = entry.path ?? entry.app;
   row.prepend(source ? pathIcon(source, entryGlyph(entry)) : tile(entryGlyph(entry)));

@@ -63,6 +63,10 @@ beforeEach(() => {
       { id: 4, title: "git status", at: Date.now() / 1000 - 4000, edited: false },
     ];
     if (command === "use_dictation") return true;
+    if (command === "color_history") return [
+      { id: 9, title: "#FF8800", at: Date.now() / 1000 - 30 },
+      { id: 8, title: "#112233", at: Date.now() / 1000 - 4000 },
+    ];
     if (command === "use_code_scope") ipc.state.code_scope = args?.id as number | null;
     return [];
   });
@@ -320,7 +324,7 @@ it("ranks what a query names outright above what it merely matches", () => {
     snippets: [{ id: 1, name: "Address", keyword: "addr", preview: "1 Main St" }],
     quicklinks: [{ id: 2, name: "GitHub", keyword: "gh", url: "https://github.com/search?q={query}" }],
   };
-  expect(localEntries("", library)).toMatchObject({ exact: [], others: { length: 8 } });
+  expect(localEntries("", library)).toMatchObject({ exact: [], others: { length: 10 } });
   expect(localEntries("gh rust", library).exact).toMatchObject([{ kind: "quicklink", id: 2, argument: "rust" }]);
   expect(localEntries("git", library)).toMatchObject({ exact: [], others: [{ kind: "quicklink", argument: "" }] });
   expect(localEntries("git hub", library).others).toEqual([]);
@@ -339,7 +343,7 @@ it("offers window actions only to a query that names them", () => {
     snippets: [], quicklinks: [],
     window_actions: [{ id: "left_half", title: "Left Half" }, { id: "top_left", title: "Top Left" }],
   };
-  expect(localEntries("", library).others).toHaveLength(8);
+  expect(localEntries("", library).others).toHaveLength(10);
   expect(localEntries("left", library).others).toMatchObject([
     { kind: "command", action: "window", window: "left_half" }, { kind: "command", action: "window", window: "top_left" },
   ]);
@@ -359,6 +363,32 @@ it("reads shortcuts as written and labels a quicklink that still needs its query
   expect(actionsFor({ kind: "clip", id: 1, title: "x", pinned: true, at: 0, app: null }).map(({ title }) => title))
     .toEqual(["Paste", "Copy", "Unpin", "Save as snippet", "Delete"]);
   expect([ago(100, 130), ago(100, 400), ago(0, 7300), ago(0, 200000)]).toEqual(["now", "5 min", "2 h", "2 d"]);
+});
+
+it("opens the colour loupe, and lists picked colours to copy again or delete", async () => {
+  await import("./main");
+  type("Pick Color");
+  submit();
+  await vi.waitFor(() => expect(ipc.invoke).toHaveBeenCalledWith("pick_color"));
+  const input = type("Color History");
+  submit();
+  await vi.waitFor(() => expect(results().textContent).toContain("#FF8800"));
+  expect(Array.from(document.querySelectorAll<HTMLElement>(".launcher-result .swatch"), (swatch) => swatch.style.background))
+    .toEqual(["rgb(255, 136, 0)", "rgb(17, 34, 51)"]);
+  expect(Array.from(document.querySelectorAll(".launcher-result small"), (label) => label.textContent)).toEqual(["now", "1 h"]);
+  // With or without the "#", in either case.
+  type("#1122");
+  expect(results().children.length).toBe(1);
+  type("ff88");
+  expect(results().textContent).toContain("#FF8800");
+  expect(ipc.invoke.mock.calls.filter(([command]) => command === "color_history").length).toBe(1);
+  submit();
+  await vi.waitFor(() => expect(ipc.invoke).toHaveBeenCalledWith("use_color", { id: 9 }));
+  type("");
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "x", ctrlKey: true, cancelable: true, bubbles: true }));
+  await vi.waitFor(() => expect(ipc.invoke).toHaveBeenCalledWith("delete_color", { id: 9 }));
+  await vi.waitFor(() => expect(results().children.length).toBe(1));
+  expect(results().textContent).toContain("#112233");
 });
 
 it("pastes past dictations, as cleaned or as heard, and the latest one by command", async () => {

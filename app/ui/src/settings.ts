@@ -828,6 +828,7 @@ function renderDictation() {
 const commandTitles: Record<string, string> = {
   clipboard: "Clipboard History", snippets: "Snippets", notes: "Accio Notes", code: "Accio Code", kill_process: "Kill Process",
   dictations: "Dictation History", paste_dictation: "Paste Last Dictation",
+  pick_color: "Pick Color", colors: "Color History",
 };
 const isApp = (path: string) => /\.app$/i.test(path);
 const targetTitle = (target: Target) => "path" in target

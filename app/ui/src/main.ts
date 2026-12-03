@@ -5,7 +5,7 @@ import { actionsFor, pressed, type Action } from "./actions";
 import { calculate } from "./calculator";
 import {
   ago, entryKey, localEntries, QUERY, route, snippetEntries,
-  type Clip, type CommandAction, type DictationView, type Entry, type PathEntry, type ProcessMatch, type Quicklink,
+  type Clip, type ColorView, type CommandAction, type DictationView, type Entry, type PathEntry, type ProcessMatch, type Quicklink,
   type SnippetView, type WindowAction,
 } from "./launcher";
 import { mountVoice } from "./voice";
@@ -130,9 +130,11 @@ function setStreaming(streaming: boolean) {
   submit.setAttribute("aria-label", submit.title);
 }
 
-let mode: "launcher" | "repos" | "processes" | "clipboard" | "snippets" | "dictations" | "chat" = "launcher";
+let mode: "launcher" | "repos" | "processes" | "clipboard" | "snippets" | "dictations" | "colors" | "chat" = "launcher";
 /** Past dictations, read when their list opens. There are few, so typing filters them here. */
 let dictations: DictationView[] = [];
+/** Picked colours, read when their list opens and filtered here like the dictations. */
+let colors: ColorView[] = [];
 /** The open action menu: the result it belongs to, its actions, and the highlighted one. */
 let menu: { entry: Entry; actions: Action[]; index: number } | undefined;
 let codeQuestion = "";
@@ -161,6 +163,7 @@ function updateMode() {
     : mode === "clipboard" ? "Search what you copied…"
     : mode === "snippets" ? "Search snippets…"
     : mode === "dictations" ? "Search what you dictated…"
+    : mode === "colors" ? "Search picked colors…"
     : mode === "repos" ? "Choose a code repository…"
     : !inChat ? "Search apps and commands…"
     : repo ? `Ask about the ${repo.name} code…` : "Ask about your notes, or anything…";
@@ -202,6 +205,7 @@ function label(entry: Entry) {
     case "calculator": return "Copy result";
     case "clip": return entry.pinned ? "Pinned" : ago(entry.at);
     case "dictation": return ago(entry.at);
+    case "color": return ago(entry.at);
     case "snippet": return entry.keyword || "Snippet";
     case "quicklink": return "Quicklink";
   }
@@ -294,6 +298,14 @@ function searchLauncher() {
       .map((dictation) => ({ kind: "dictation", ...dictation }));
     renderResults(matching, matching.length ? "" : dictations.length ? "No dictation matches"
       : `Nothing dictated yet. Hold ${options.dictation_shortcut || "the dictation shortcut"} in any app and speak.`);
+    return;
+  }
+  if (mode === "colors") {
+    const wanted = text.replace(/^#/, "").toLowerCase();
+    const matching: Entry[] = colors.filter(({ title }) => title.toLowerCase().includes(wanted))
+      .map((color) => ({ kind: "color", ...color }));
+    renderResults(matching, matching.length ? "" : colors.length ? "No picked color matches"
+      : "No colors picked yet. Open Pick Color and click anywhere on the screen.");
     return;
   }
   if (mode === "snippets") {
@@ -447,6 +459,8 @@ async function activate(entry: Entry, confirmedByReturn = false) {
     delivered(await invoke<boolean>("clipboard_paste", { id: entry.id }));
   } else if (entry.kind === "dictation") {
     delivered(await invoke<boolean>("use_dictation", { id: entry.id, original: false, paste: true }));
+  } else if (entry.kind === "color") {
+    await invoke("use_color", { id: entry.id });
   } else if (entry.kind === "snippet") {
     delivered(await invoke<boolean>("use_snippet", { id: entry.id, paste: true }));
   } else if (entry.kind === "quicklink") {
@@ -475,6 +489,10 @@ async function runCommand(action: CommandAction) {
     changeMode("dictations");
   } else if (action === "paste_dictation") {
     delivered(await invoke<boolean>("use_dictation", { id: null, original: false, paste: true }));
+  } else if (action === "pick_color") await invoke("pick_color");
+  else if (action === "colors") {
+    colors = await invoke<ColorView[]>("color_history");
+    changeMode("colors");
   } else openSettings();
 }
 
@@ -529,6 +547,10 @@ async function perform(entry: Entry, id: Action["id"]) {
         await refreshResults();
       } else launcherStatus.textContent = "Saved to Snippets";
     }
+  } else if (entry.kind === "color" && id === "delete") {
+    await invoke("delete_color", { id: entry.id });
+    colors = colors.filter((color) => color.id !== entry.id);
+    await refreshResults();
   } else if (entry.kind === "snippet" && id === "copy") {
     await invoke("use_snippet", { id: entry.id, paste: false });
     launcherStatus.textContent = "Copied";
@@ -1010,7 +1032,7 @@ void Promise.all([
   listen<{ command: CommandAction; fresh: boolean }>("panel://command", ({ payload: { command, fresh } }) => {
     const opens = {
       clipboard: "clipboard", snippets: "snippets", dictations: "dictations", kill_process: "processes",
-      notes: "chat", code: "chat", settings: "", paste_dictation: "", window: "",
+      notes: "chat", code: "chat", settings: "", paste_dictation: "", window: "", pick_color: "", colors: "colors",
     }[command];
     if (!fresh && mode === opens) void invoke("hide_panel").catch(launcherError);
     else void runCommand(command).catch(launcherError);

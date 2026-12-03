@@ -58,6 +58,12 @@ html, body { margin: 0; background: transparent; }
   color: var(--ink);
 }
 
+/* A picked colour, shown as itself. */
+.icon.swatch {
+  border-radius: 28%;
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .28), inset 0 1px 0 rgba(255, 255, 255, .18), 0 1px 2px rgba(0, 0, 0, .4);
+}
+
 kbd {
   display: inline-grid;
   place-items: center;

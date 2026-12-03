@@ -33,6 +33,8 @@ pub struct AppState {
     pub dictation: crate::dictation::Dictation,
     pub snippets: crate::library::Library<crate::snippets::Snippet>,
     pub quicklinks: crate::library::Library<crate::quicklinks::Quicklink>,
+    /// Colours picked from the screen, oldest first.
+    pub colors: crate::library::Library<crate::colors::Picked>,
     /// The section the settings window should open on, set by whoever asked for it.
     pub settings_section: Mutex<Option<String>>,
     pub windows: crate::window::Windows,

@@ -26,6 +26,10 @@ pub enum Command {
     Dictations,
     /// Pastes the latest dictation again, without opening the panel.
     PasteDictation,
+    /// Opens the colour loupe, without opening the panel.
+    PickColor,
+    /// Opens the picked colours in the panel.
+    Colors,
 }
 
 /// Saved as `{"path": …}` or `{"command": …}` beside the key.
@@ -109,6 +113,10 @@ fn run(app: &AppHandle, target: &Target, bundle_id: Option<&str>) -> Result<()> 
         }
         Target::Command { command: Command::PasteDictation } => {
             crate::dictation::paste_last(app);
+            Ok(())
+        }
+        Target::Command { command: Command::PickColor } => {
+            crate::colors::pick(app);
             Ok(())
         }
         Target::Command { command } => {
@@ -360,6 +368,10 @@ mod tests {
             serde_json::to_string(&saved[1])?,
             r#"{"command":"clipboard","key":"Alt+Super+V"}"#
         );
+        // The names Settings sends for the colour commands.
+        let colors: Vec<Hotkey> = serde_json::from_str(r#"[{"command":"pick_color","key":"F6"},{"command":"colors","key":"F7"}]"#)?;
+        assert_eq!(colors[0].target, Target::Command { command: Command::PickColor });
+        assert_eq!(colors[1].target, Target::Command { command: Command::Colors });
         Ok(())
     }
 }

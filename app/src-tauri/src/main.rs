@@ -1,5 +1,6 @@
 mod actions;
 mod clipboard;
+mod colors;
 mod commands;
 mod desktop;
 mod diagnostics;
@@ -153,6 +154,10 @@ fn main() {
             window::window_action,
             processes::search_processes,
             processes::kill_process,
+            colors::pick_color,
+            colors::color_history,
+            colors::use_color,
+            colors::delete_color,
             settings::panel_options,
             settings::settings_snapshot,
             settings::change_preference,
@@ -236,6 +241,10 @@ fn main() {
                     log("dictation history", error);
                     library::Library::with(dictation::SETTING, Vec::new())
                 });
+            let colors = library::Library::load(engine.store(), colors::SETTING, Vec::new).unwrap_or_else(|error| {
+                log("picked colours", error);
+                library::Library::with(colors::SETTING, Vec::new())
+            });
             let clipboard = clipboard::History::new(engine.config().home.join("clipboard.json"));
             if preferences.clipboard_history {
                 clipboard.start();
@@ -245,6 +254,7 @@ fn main() {
                 clipboard,
                 snippets,
                 quicklinks,
+                colors,
                 settings_section: Mutex::new(None),
                 windows: Default::default(),
                 engine,

@@ -42,6 +42,10 @@ export function actionsFor(entry: Entry): Action[] {
       { id: "save_snippet", title: "Save as snippet", glyph: "text", keys: "⌘S" },
       { id: "delete", title: "Delete", glyph: "trash", keys: "⌃X" },
     ];
+    case "color": return [
+      { id: "primary", title: "Copy", glyph: "copy", keys: "↵" },
+      { id: "delete", title: "Delete", glyph: "trash", keys: "⌃X" },
+    ];
     case "snippet": return [
       { id: "primary", title: "Paste", glyph: "clipboard", keys: "↵" },
       { id: "copy", title: "Copy", glyph: "copy", keys: "⌘↵" },
