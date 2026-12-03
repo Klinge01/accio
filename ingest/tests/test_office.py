@@ -3,11 +3,36 @@ import subprocess
 
 import pytest
 
+from accio_ingest.dispatch import parse_file
 from accio_ingest.office import parse_doc, parse_docx, parse_ppt, parse_pptx, parse_xlsx
 
 
 def test_docx_heading_header(sample_docx):
     assert parse_docx(sample_docx)[0].header == "sample.docx › Vertrag"
+
+
+def test_html_text_by_heading_without_scripts_styles_and_embedded_images(tmp_path):
+    page = tmp_path / "kurs (1).html"
+    page.write_text(
+        "<!DOCTYPE html><html><head><title>Kurs</title><style>p { color: red }</style>"
+        "<script>const hidden = 'geheim';</script></head><body>"
+        "<h1>Kurs</h1><p>Einf&uuml;hrung in das Thema.</p>"
+        "<h2>Termine</h2><p>Jeden Montag.</p>"
+        f"<img alt='Logo' src='data:image/png;base64,{'A' * 4000}'>"
+        "<table><tr><th>Tag</th><th>Raum</th></tr><tr><td>Montag</td><td>B12</td></tr></table>"
+        "</body></html>",
+        encoding="utf-8",
+    )
+    chunks = parse_file(page)
+    assert [chunk.header for chunk in chunks] == ["kurs (1).html › Kurs", "kurs (1).html › Kurs › Termine"]
+    assert chunks[0].text == "Einführung in das Thema."
+    text = chunks[1].text
+    assert "Jeden Montag." in text and "Montag | B12" in text and "![Logo]()" in text
+    assert not any(word in "".join(c.text for c in chunks) for word in ("geheim", "color", "base64", "AAAA"))
+    # The same page under the short extension.
+    short = page.with_suffix(".htm")
+    short.write_bytes(page.read_bytes())
+    assert [chunk.text for chunk in parse_file(short)] == [chunk.text for chunk in chunks]
 
 
 def test_pptx_one_chunk_per_slide(sample_pptx):

@@ -88,8 +88,34 @@ mod macos {
         NSAutoresizingMaskOptions, NSDragOperation, NSDraggingDestination, NSDraggingInfo, NSEvent,
         NSPasteboardTypeFileURL, NSView,
     };
-    use objc2_foundation::{NSArray, NSObjectProtocol, NSRect};
+    use objc2_foundation::{NSArray, NSObjectProtocol, NSRect, NSString, NSURL};
     use tauri::{PhysicalPosition, tray::TrayIcon};
+
+    /// The path a file URL from the pasteboard stands for. Finder hands out file reference
+    /// URLs, "file:///.file/id=…", which name a file by its number on the volume and not
+    /// by where it is.
+    fn dropped_path(url: &NSString) -> Option<PathBuf> {
+        let path = NSURL::URLWithString(url)?.filePathURL()?.path()?;
+        Some(PathBuf::from(path.to_string()))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn a_dropped_file_reference_resolves_to_the_path_of_the_file() {
+            let folder = tempfile::tempdir().unwrap();
+            let file = folder.path().canonicalize().unwrap().join("page (1).html");
+            std::fs::write(&file, "").unwrap();
+            let plain = NSURL::fileURLWithPath(&NSString::from_str(file.to_str().unwrap()));
+            let reference = plain.fileReferenceURL().unwrap().absoluteString().unwrap();
+            assert!(reference.to_string().starts_with("file:///.file/id="));
+            assert_eq!(dropped_path(&reference).unwrap().canonicalize().unwrap(), file);
+            assert_eq!(dropped_path(&plain.absoluteString().unwrap()), Some(file));
+            assert_eq!(dropped_path(&NSString::from_str("https://example.com/page.html")), None);
+        }
+    }
 
     define_class!(
         #[unsafe(super(NSView))]
@@ -169,7 +195,7 @@ mod macos {
                 let paths: Vec<_> = sender.draggingPasteboard().pasteboardItems()
                     .iter().flat_map(|items| items.iter())
                     .filter_map(|item| item.stringForType(unsafe { NSPasteboardTypeFileURL }))
-                    .filter_map(|url| url::Url::parse(&url.to_string()).ok()?.to_file_path().ok())
+                    .filter_map(|url| dropped_path(&url))
                     .collect();
                 if paths.is_empty() {
                     false

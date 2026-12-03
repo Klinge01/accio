@@ -9,6 +9,7 @@ from .types import Chunk
 
 SLIDE = re.compile(r"<!--\s*Slide number:\s*(\d+)\s*-->", re.I)
 SHEET = re.compile(r"^##[ \t]+(.+?)\s*$", re.M)
+DATA_URI = re.compile(r"\(data:[^)\s]*\)")
 
 
 def _markdown(path: Path) -> str:
@@ -19,6 +20,12 @@ def _markdown(path: Path) -> str:
 
 def parse_docx(path: Path) -> list[Chunk]:
     return chunk_markdown(_markdown(path), path.name)
+
+
+def parse_html(path: Path) -> list[Chunk]:
+    """The text of a page, by its headings. Scripts and styles are left out. An image that
+    is embedded in the page keeps its alternative text only."""
+    return chunk_markdown(DATA_URI.sub("()", _markdown(path)), path.name)
 
 
 def parse_pptx(path: Path) -> list[Chunk]:

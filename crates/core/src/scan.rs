@@ -10,7 +10,8 @@ use std::{
 };
 
 pub const SUPPORTED_EXTS: &[&str] = &[
-    "md", "pdf", "docx", "doc", "pptx", "ppt", "xlsx", "png", "jpg", "jpeg", "heic", "webp",
+    "md", "pdf", "docx", "doc", "pptx", "ppt", "xlsx", "html", "htm", "png", "jpg", "jpeg", "heic",
+    "webp",
 ];
 
 /// Source files indexed in a code repository.
@@ -386,6 +387,7 @@ mod tests {
             ("a.md", ""),
             ("b.PDF", ""),
             ("c.txt", ""),
+            ("page (1).html", ""),
             (".obsidian/x.md", ""),
             ("node/y.md", ""),
             ("app/z.pdf", ""),
@@ -404,7 +406,9 @@ mod tests {
                     .into_owned()
             })
             .collect::<Vec<_>>();
-        assert_eq!(paths, ["a.md", "b.PDF"]);
+        assert_eq!(paths, ["a.md", "b.PDF", "page (1).html"]);
+        assert!(validate_source(&root.path().join("page (1).html")).is_ok());
+        assert!(validate_source(&root.path().join("c.txt")).is_err());
         Ok(())
     }
 

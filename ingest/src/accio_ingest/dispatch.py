@@ -2,7 +2,7 @@ from pathlib import Path
 
 from .chunker import chunk_markdown
 from .images import parse_image
-from .office import parse_doc, parse_docx, parse_ppt, parse_pptx, parse_xlsx
+from .office import parse_doc, parse_docx, parse_html, parse_ppt, parse_pptx, parse_xlsx
 from .pdf import parse_pdf
 from .types import Chunk
 
@@ -14,6 +14,7 @@ def _parse_md(path: Path) -> list[Chunk]:
 PARSERS = {
     ".md": _parse_md, ".pdf": parse_pdf, ".doc": parse_doc, ".docx": parse_docx,
     ".ppt": parse_ppt, ".pptx": parse_pptx, ".xlsx": parse_xlsx,
+    ".html": parse_html, ".htm": parse_html,
     **dict.fromkeys((".png", ".jpg", ".jpeg", ".heic", ".webp"), parse_image),
 }
 
