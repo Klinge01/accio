@@ -891,7 +891,7 @@ function renderWindows() {
   });
   content.append(
     checkbox("Move windows with shortcuts", settings.enabled, (enabled) => save({ ...settings, enabled })),
-    hint("Each shortcut moves the window you are working in. Keep the modifier keys down and press a second half to combine the two: Left Half, then Bottom Half, is the bottom-left quarter. Pressing a half again steps through half, two thirds and one third."),
+    hint("Each shortcut moves the window you are working in. Keep the modifier keys down and press a second half to combine the two: Left Half, then Bottom Half, is the bottom-left quarter. With several displays, pressing Left Half or Right Half again moves the window on to the next display; otherwise a repeated half steps through half, two thirds and one third."),
     hint("To change a shortcut, click it and press the new combination. The actions are also in the panel: type their name."),
     ...rows,
     row(button("Restore default shortcuts", () => save({

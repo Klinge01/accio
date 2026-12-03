@@ -113,23 +113,57 @@ bool accio_window_set_frame(void *window, accio_rect frame, bool resize) {
   return moved;
 }
 
-// The usable area of each display: the display without the menu bar and the Dock.
-// Returns how many were written. Main thread.
+// The usable area of a display: the display without the menu bar and the Dock. AppKit
+// measures from the bottom left of the main display, windows from its top left, which is
+// `top` above that.
+static accio_rect usable_area(NSScreen *screen, CGFloat top) {
+  NSRect usable = screen.visibleFrame;
+  return (accio_rect){usable.origin.x, top - NSMaxY(usable), usable.size.width, usable.size.height};
+}
+
+// The usable area of each display. Returns how many were written. Main thread.
 int accio_window_areas(accio_rect *areas, int limit) {
   @autoreleasepool {
     NSArray<NSScreen *> *screens = NSScreen.screens;
     if (screens.count == 0) return 0;
-    // AppKit measures from the bottom left of the main display, windows from its top left.
     CGFloat top = NSMaxY(screens[0].frame);
     int count = 0;
     for (NSScreen *screen in screens) {
       if (count == limit) break;
-      NSRect usable = screen.visibleFrame;
-      areas[count] = (accio_rect){usable.origin.x, top - NSMaxY(usable), usable.size.width, usable.size.height};
+      areas[count] = usable_area(screen, top);
       count += 1;
     }
     return count;
   }
+}
+
+// The usable area of the display the mouse pointer is on. False without a display. Any
+// thread: the displays are read on the main one.
+bool accio_window_pointer_area(accio_rect *area) {
+  __block bool found = false;
+  void (^read)(void) = ^{
+    @autoreleasepool {
+      NSArray<NSScreen *> *screens = NSScreen.screens;
+      if (screens.count == 0) return;
+      NSPoint pointer = NSEvent.mouseLocation;
+      // Between two displays for a moment, the pointer counts as on the main one.
+      NSScreen *under = screens[0];
+      for (NSScreen *screen in screens) {
+        if (NSMouseInRect(pointer, screen.frame, NO)) {
+          under = screen;
+          break;
+        }
+      }
+      *area = usable_area(under, NSMaxY(screens[0].frame));
+      found = true;
+    }
+  };
+  if (NSThread.isMainThread) {
+    read();
+  } else {
+    dispatch_sync(dispatch_get_main_queue(), read);
+  }
+  return found;
 }
 
 // The system alert sound.

@@ -1,6 +1,6 @@
 use crate::state::AppState;
 use std::time::Instant;
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WebviewWindow};
+use tauri::{AppHandle, Emitter, LogicalPosition, Manager, PhysicalPosition, WebviewWindow};
 
 pub fn hide(window: &WebviewWindow) -> tauri::Result<()> {
     if window.is_visible()? {
@@ -31,12 +31,20 @@ pub fn show(app: &AppHandle) -> tauri::Result<()> {
         return window.set_focus();
     }
     crate::paste::remember_target();
-    let monitor = app
+    // The panel opens on the display the mouse pointer is on, centred and a fifth of the
+    // way down.
+    if let Some(area) = crate::window::pointer_area() {
+        // In points: displays of different scale share no grid of pixels.
+        let size = window.outer_size()?.to_logical::<f64>(window.scale_factor()?);
+        let x = area.x + ((area.width - size.width).max(0.0) / 2.0).round();
+        let y = area.y + (area.height * 0.2).round();
+        window.set_position(LogicalPosition::new(x, y))?;
+    } else if let Some(monitor) = app
         .cursor_position()
         .ok()
         .and_then(|cursor| app.monitor_from_point(cursor.x, cursor.y).ok().flatten())
-        .or_else(|| window.current_monitor().ok().flatten());
-    if let Some(monitor) = monitor {
+        .or_else(|| window.current_monitor().ok().flatten())
+    {
         let area = monitor.work_area();
         let size = window.outer_size()?;
         let x = area.position.x + (area.size.width as i64 - size.width as i64).max(0) as i32 / 2;

@@ -3,7 +3,8 @@
 //!
 //! The four half actions chain. While the modifier keys of the shortcut stay down, a
 //! second half combines with the first, so Left Half and then Bottom Half give the
-//! bottom-left quarter.
+//! bottom-left quarter. With several displays, Left Half and Right Half repeated on a
+//! window that already is that half carry it on to the neighbouring display.
 //!
 //! Nothing here runs between presses. A press reads the displays on the main thread and
 //! hands the rest to a worker thread, so an application that is slow to answer delays
@@ -37,10 +38,10 @@ const ACCESS: &str = "Allow Accio under Accessibility to move windows";
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rect {
-    x: f64,
-    y: f64,
-    width: f64,
-    height: f64,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
 }
 
 impl Rect {
@@ -150,6 +151,13 @@ impl Side {
             Self::End => (1.0 - share, 1.0),
         }
     }
+
+    fn opposite(self) -> Self {
+        match self {
+            Self::Start => Self::End,
+            Self::End => Self::Start,
+        }
+    }
 }
 
 /// The sides the half actions of one chain have chosen so far.
@@ -174,29 +182,36 @@ impl Action {
 
 const WHOLE: (f64, f64) = (0.0, 1.0);
 
-/// Where a half action puts a window that is at `frame`, and the chain after it. With the
-/// other axis chosen earlier in the chain the result is a quarter. Alone, it is half the
-/// display, or the next share in `CYCLE` when the window already is such a strip.
-fn half(area: Rect, frame: Rect, chain: Chain, axis: Axis, side: Side) -> (Rect, Chain) {
-    let strip = |share: f64| match axis {
+/// Where a half action puts a window that is at `frame` on the display `from`: the
+/// display, the frame and the chain after it. With the other axis chosen earlier in the
+/// chain the result is a quarter. Alone, it is half the display.
+///
+/// A repeated half depends on the displays. With several, Left Half and Right Half on a
+/// window that already is that half move it on to the neighbouring display, to the half
+/// it comes in through. Otherwise the strip takes the next share in `CYCLE`.
+fn half(areas: &[Rect], from: usize, frame: Rect, chain: Chain, axis: Axis, side: Side) -> (usize, Rect, Chain) {
+    let area = areas[from];
+    let next = match axis {
+        Axis::Across => Chain { across: Some(side), ..chain },
+        Axis::Down => Chain { down: Some(side), ..chain },
+    };
+    if let (Some(across), Some(down)) = (next.across, next.down) {
+        return (from, area.part(across.half(), down.half()), next);
+    }
+    let strip = |area: Rect, side: Side, share: f64| match axis {
         Axis::Across => area.part(side.share(share), WHOLE),
         Axis::Down => area.part(WHOLE, side.share(share)),
     };
-    match axis {
-        Axis::Across => {
-            let next = Chain { across: Some(side), ..chain };
-            match chain.down {
-                Some(down) => (area.part(side.half(), down.half()), next),
-                None => (strip(following(frame, strip)), next),
-            }
+    if axis == Axis::Down || areas.len() < 2 {
+        return (from, strip(area, side, following(frame, |share| strip(area, side, share))), next);
+    }
+    let here = strip(area, side, CYCLE[0]);
+    match neighbour(areas, from, side == Side::End).filter(|_| frame.close(here)) {
+        Some(to) => {
+            let side = side.opposite();
+            (to, strip(areas[to], side, CYCLE[0]), Chain { across: Some(side), down: None })
         }
-        Axis::Down => {
-            let next = Chain { down: Some(side), ..chain };
-            match chain.across {
-                Some(across) => (area.part(across.half(), side.half()), next),
-                None => (strip(following(frame, strip)), next),
-            }
-        }
+        None => (from, here, next),
     }
 }
 
@@ -282,6 +297,7 @@ mod native {
         fn accio_window_limits(window: *mut c_void) -> i32;
         fn accio_window_set_frame(window: *mut c_void, frame: Rect, resize: bool) -> bool;
         fn accio_window_areas(areas: *mut Rect, limit: i32) -> i32;
+        fn accio_window_pointer_area(area: *mut Rect) -> bool;
         fn accio_window_refuse();
         fn accio_modifiers_next(handler: extern "C" fn());
     }
@@ -338,6 +354,12 @@ mod native {
         areas[..count.max(0) as usize].to_vec()
     }
 
+    pub fn pointer_area() -> Option<Rect> {
+        let mut area = Rect::default();
+        // SAFETY: the bridge writes one frame through the pointer.
+        unsafe { accio_window_pointer_area(&mut area) }.then_some(area)
+    }
+
     pub fn refuse() {
         // SAFETY: plays the alert sound; no arguments.
         unsafe { accio_window_refuse() }
@@ -363,11 +385,17 @@ mod native {
         pub fn set_frame(&self, _frame: Rect, _resize: bool) -> bool { false }
     }
     pub fn areas() -> Vec<Rect> { Vec::new() }
+    pub fn pointer_area() -> Option<Rect> { None }
     pub fn refuse() {}
     pub fn modifiers_next(_handler: extern "C" fn()) {}
 }
 
 use native::Window;
+
+/// The usable area of the display the mouse pointer is on. None where Accio cannot tell.
+pub fn pointer_area() -> Option<Rect> {
+    native::pointer_area()
+}
 
 /// A window Accio has moved.
 struct Moved {
@@ -380,6 +408,9 @@ struct Moved {
     /// rounds to whole character cells, so the two can differ.
     asked: Rect,
     settled: Rect,
+    /// Where the last action meant the window to be. A window that cannot be resized was
+    /// asked to go as near to that as its size allows.
+    meant: Rect,
 }
 
 /// The half action a chain can continue from.
@@ -447,16 +478,18 @@ impl Worker {
                     self.moved.remove(at);
                 }
                 self.ids += 1;
-                Moved { id: self.ids, window, original: frame, asked: frame, settled: frame }
+                Moved { id: self.ids, window, original: frame, asked: frame, settled: frame, meant: frame }
             }
         };
-        let from = display_of(&press.areas, frame);
+        // Where Accio asked it to be: in an open chain the window may not be there yet.
+        let from = display_of(&press.areas, moved.asked);
         let mut area = press.areas[from];
         let target = if let Some((axis, side)) = press.action.half() {
             let chain = link
                 .filter(|link| link.moved == moved.id && link.changes == press.changes)
                 .map_or(Chain::default(), |link| link.chain);
-            let (target, chain) = half(area, moved.asked, chain, axis, side);
+            let (to, target, chain) = half(&press.areas, from, moved.meant, chain, axis, side);
+            area = press.areas[to];
             self.link = Some(Link { moved: moved.id, chain, changes: press.changes });
             Some(target)
         } else if matches!(press.action, Action::NextDisplay | Action::PreviousDisplay) {
@@ -467,9 +500,9 @@ impl Worker {
         } else {
             placed(press.action, area, moved.asked)
         };
-        let done = target.is_some_and(|target| {
+        let done = target.is_some_and(|meant| {
             let resize = limits == 0;
-            let target = if resize { target } else { Rect { width: frame.width, height: frame.height, ..target }.inside(area) };
+            let target = if resize { meant } else { Rect { width: frame.width, height: frame.height, ..meant }.inside(area) };
             if !moved.window.set_frame(target, resize) {
                 return false;
             }
@@ -482,6 +515,7 @@ impl Worker {
             }
             moved.asked = target;
             moved.settled = settled;
+            moved.meant = meant;
             true
         });
         // With one display, the display actions leave the window alone, silently.
@@ -698,6 +732,12 @@ mod tests {
         Rect { x, y, width, height }
     }
 
+    /// A half action with `AREA` as the only display.
+    fn alone(frame: Rect, chain: Chain, axis: Axis, side: Side) -> (Rect, Chain) {
+        let (_, frame, chain) = half(&[AREA], 0, frame, chain, axis, side);
+        (frame, chain)
+    }
+
     #[test]
     fn actions_place_windows_inside_the_usable_area() {
         let frame = rect(1600.0, 100.0, 800.0, 600.0);
@@ -720,27 +760,27 @@ mod tests {
     #[test]
     fn halves_chain_into_quarters_while_the_chain_is_open() {
         let frame = rect(1600.0, 100.0, 800.0, 600.0);
-        let (left, chain) = half(AREA, frame, Chain::default(), Axis::Across, Side::Start);
+        let (left, chain) = alone(frame, Chain::default(), Axis::Across, Side::Start);
         assert_eq!(left, rect(1512.0, 25.0, 960.0, 1000.0));
         // Left, then Bottom: the bottom-left quarter.
-        let (quarter, chain) = half(AREA, left, chain, Axis::Down, Side::End);
+        let (quarter, chain) = alone(left, chain, Axis::Down, Side::End);
         assert_eq!(quarter, rect(1512.0, 525.0, 960.0, 500.0));
         // Then Right, then Top: each replaces its own axis and keeps the other.
-        let (quarter, chain) = half(AREA, quarter, chain, Axis::Across, Side::End);
+        let (quarter, chain) = alone(quarter, chain, Axis::Across, Side::End);
         assert_eq!(quarter, rect(2472.0, 525.0, 960.0, 500.0));
-        let (quarter, chain) = half(AREA, quarter, chain, Axis::Down, Side::Start);
+        let (quarter, chain) = alone(quarter, chain, Axis::Down, Side::Start);
         assert_eq!(quarter, rect(2472.0, 25.0, 960.0, 500.0));
         // The side that is already set changes nothing.
-        assert_eq!(half(AREA, quarter, chain, Axis::Down, Side::Start).0, quarter);
+        assert_eq!(alone(quarter, chain, Axis::Down, Side::Start).0, quarter);
         // A fresh press on the same window is a plain half again.
-        let (bottom, _) = half(AREA, quarter, Chain::default(), Axis::Down, Side::End);
+        let (bottom, _) = alone(quarter, Chain::default(), Axis::Down, Side::End);
         assert_eq!(bottom, rect(1512.0, 525.0, 1920.0, 500.0));
     }
 
     #[test]
     fn repeating_a_half_cycles_its_share() {
         let frame = rect(1600.0, 100.0, 800.0, 600.0);
-        let press = |frame, axis, side| half(AREA, frame, Chain::default(), axis, side).0;
+        let press = |frame, axis, side| alone(frame, Chain::default(), axis, side).0;
         let first = press(frame, Axis::Across, Side::End);
         let second = press(first, Axis::Across, Side::End);
         let third = press(second, Axis::Across, Side::End);
@@ -752,9 +792,43 @@ mod tests {
         let top = press(frame, Axis::Down, Side::Start);
         assert_eq!(press(top, Axis::Down, Side::Start), rect(1512.0, 25.0, 1920.0, 667.0));
         let chain = Chain { across: Some(Side::End), down: None };
-        assert_eq!(half(AREA, first, chain, Axis::Across, Side::End).0, second);
+        assert_eq!(alone(first, chain, Axis::Across, Side::End).0, second);
         // The opposite side starts at a half.
         assert_eq!(press(second, Axis::Across, Side::Start), rect(1512.0, 25.0, 960.0, 1000.0));
+    }
+
+    #[test]
+    fn a_repeated_left_or_right_half_moves_on_to_the_neighbouring_display() {
+        let laptop = rect(0.0, 38.0, 1512.0, 900.0);
+        let areas = [laptop, AREA];
+        let left = |area: Rect| area.part((0.0, 0.5), WHOLE);
+        let right = |area: Rect| area.part((0.5, 1.0), WHOLE);
+        let press = |from, frame, side| half(&areas, from, frame, Chain::default(), Axis::Across, side);
+        // Leftwards from the right display: its left half, the laptop's right half, the
+        // laptop's left half, and around to the right half of the right display.
+        let (at, frame, _) = press(1, rect(1600.0, 100.0, 800.0, 600.0), Side::Start);
+        assert_eq!((at, frame), (1, left(AREA)));
+        let (at, frame, chain) = press(at, frame, Side::Start);
+        assert_eq!((at, frame), (0, right(laptop)));
+        // The chain goes with the window: Bottom Half now gives the quarter it is in.
+        let (below, quarter, _) = half(&areas, at, frame, chain, Axis::Down, Side::End);
+        assert_eq!((below, quarter), (0, laptop.part((0.5, 1.0), (0.5, 1.0))));
+        let (at, frame, _) = press(at, frame, Side::Start);
+        assert_eq!((at, frame), (0, left(laptop)));
+        let (at, frame, _) = press(at, frame, Side::Start);
+        assert_eq!((at, frame), (1, right(AREA)));
+        // Rightwards the other way round.
+        let (at, frame, _) = press(at, frame, Side::End);
+        assert_eq!((at, frame), (0, left(laptop)));
+        assert_eq!(press(at, frame, Side::End).1, right(laptop));
+        // With several displays a left or right half never steps its width.
+        assert_eq!(press(1, AREA.part((0.0, 2.0 / 3.0), WHOLE), Side::Start).1, left(AREA));
+        // A quarter stays on its display, and so do the top and bottom halves, which step.
+        let quarter = Chain { across: Some(Side::Start), down: Some(Side::Start) };
+        assert_eq!(half(&areas, 1, left(AREA), quarter, Axis::Across, Side::Start).0, 1);
+        let top = AREA.part(WHOLE, (0.0, 0.5));
+        let (at, taller, _) = half(&areas, 1, top, Chain::default(), Axis::Down, Side::Start);
+        assert_eq!((at, taller), (1, rect(1512.0, 25.0, 1920.0, 667.0)));
     }
 
     #[test]
