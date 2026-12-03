@@ -18,3 +18,6 @@ dist/
 # Rules for coding agents on the maintainer's machine
 CLAUDE.md
 .claude/
+
+# Demo slide deck, built locally
+/demo/
