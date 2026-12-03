@@ -104,7 +104,7 @@ fn main() {
         }
         return;
     }
-    tauri::Builder::default()
+    let mut app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
@@ -179,7 +179,6 @@ fn main() {
             settings::launch_at_login,
         ])
         .setup(|app| {
-            app.set_activation_policy(ActivationPolicy::Accessory);
             let cfg = Config::load()?;
             diagnostics::log(&cfg.home, "Accio started");
             let embedder = Arc::new(SidecarEmbedder::lazy(cfg.embed_cmd.clone()));
@@ -375,13 +374,17 @@ fn main() {
             }
         })
         .build(tauri::generate_context!())
-        .expect("starting accio")
-        .run(|app, event| {
-            // Leave an empty write-ahead log behind, so the next launch has none to replay.
-            if let tauri::RunEvent::Exit = event
-                && let Some(state) = app.try_state::<AppState>()
-            {
-                let _ = state.engine.store().checkpoint();
-            }
-        });
+        .expect("starting accio");
+    // A background application before its windows exist. macOS keeps a window that was
+    // made by a regular application out of the Space of an application in full screen
+    // for good, so the launcher would open unseen on the desktop behind it.
+    app.set_activation_policy(ActivationPolicy::Accessory);
+    app.run(|app, event| {
+        // Leave an empty write-ahead log behind, so the next launch has none to replay.
+        if let tauri::RunEvent::Exit = event
+            && let Some(state) = app.try_state::<AppState>()
+        {
+            let _ = state.engine.store().checkpoint();
+        }
+    });
 }
